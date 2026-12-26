@@ -44,19 +44,73 @@ A cross-platform Agent Skill and zero-dependency Python hook kit that gives Goog
 
 ---
 
-## 自适应启发式引擎原理 / How Adaptive Delay Works
+## 自适应启发式引擎原理与数学模型 / Adaptive Empirical Bayes Model
 
-默认 `--pending-delay auto` 结合 3 层机制消除“固定阈值太短误报、太长迟钝”的痛点（学习统计存放在 `/tmp/agy_notify_stats.json`）：
+在没有独立 `PermissionRequest` Hook 事件的前提下，核心问题是一个**在线二分类 / 停时检测问题**：当 `PreToolUse` 触发后，如何在最短时间 $d(s)$ 内区分以下两个假设：
 
-1. **脱敏实测冷启动基线（`DEFAULT_EMPIRICAL_PRIORS`）**：
-   * 沙箱外高风险命令（`BypassSandbox`）→ **2.2～2.5s**；写/改文件 → **2.5s**（吸收并发云端审核抖动）；
-   * 本地常用命令（`git commit`/`rm`/`cp`）→ **3.0s**；只读安全命令（`ls`/`grep`/`git status`）→ **3.5s**；
-   * 沙箱内 `python3` 脚本 → **4.5s**；MCP 工具 → **4.0s**；网络 CLI（`gh api`/`git push`/`curl`/`npm install`）→ **5.5～6.0s**。
-2. **经验贝叶斯在线学习 + 误报自愈**：
-   * 每次自动放行的命令完成时按命令签名（如 `cmd:gh:api`、`unsandboxed:cmd:python3:script`，沙箱内外独立建档）记录耗时，按 `(2 × 先验 + n × 本机 P85) / (2 + n)` 平滑过渡到本机真实速度；
-   * 若刚误报完命令就在 `WaitMsBeforeAsync` 内自己跑完，立即触发 `fp_self_heal` 提档；真实人工审批长等待（超过上界）自动跳过，**绝不污染样本**。
-3. **`WaitMsBeforeAsync` 上界保护**：
-   * 自动放行的慢命令到达 `WaitMsBeforeAsync` 会被 Antigravity 自动转后台并触发 `PostToolUse`，而真正卡在权限审批框的命令永远不会转后台，因此必会提醒。
+* $H_0$（自动放行执行）：工具已通过权限校验，正在正常执行，将在较短耗时 $\Delta t$ 后触发 `PostToolUse`；
+* $H_1$（卡在审批弹窗）：界面正阻塞在「允许 / 拒绝」交互卡片等待人工点击，`PostToolUse` 不会触发。
+
+```mermaid
+flowchart LR
+    A["PreToolUse 触发"] --> B{"是否 100% 人工交互?"}
+    B -- "是 (选择题 / 审计划)" --> C["0 秒立刻响 Ping + 弹窗"]
+    B -- "否 (命令 / 文件 / MCP)" --> D["提取签名 s 计算自适应阈值 d(s)"]
+    D --> E["写入 marker 并后台等待 d(s)"]
+    E --> F{"d(s) 内收到 PostToolUse / Stop?"}
+    F -- 是 --> G["取消闹钟静音 + 更新贝叶斯统计"]
+    F -- 否 --> H["响 Ping + 弹预览 + 标记 fired=True"]
+    H --> I{"后续 PostToolUse: Δt <= C(s)+1?"}
+    I -- 是 --> J["判定误报: 自愈提档 b(s)+1.0"]
+    I -- 否 --> K["判定人工等待: 跳过样本防污染"]
+```
+
+### 1. 命令签名空间与上界分离（`WaitMsBeforeAsync` Bound）
+
+脚本将每次工具调用映射到归一化签名 $s \in \mathcal{S}$，并将沙箱内与沙箱外权限**严格隔离建档**（例如 `cmd:gh:api` 与 `unsandboxed:cmd:python3:script` 分开统计）。
+
+对于自动放行的 `run_command`（$H_0$），Antigravity 会在 $W = \text{WaitMsBeforeAsync}/1000$ 到达时自动将长命令转入后台并立即触发 `PostToolUse`，因此 $H_0$ 下的完成时间存在天然上界：
+
+$$C(s) = \operatorname{clip}\!\left(W + 1.5,\; 3.0,\; 11.5\right)$$
+
+（未提供 `WaitMsBeforeAsync` 时默认 $9.0\,\text{s}$；文件工具取 $3.5\,\text{s}$；MCP 工具取 $8.5\,\text{s}$）。而在 $H_1$（审批弹窗阻塞）下，命令尚未启动，$W$ 计时器不会开始，因此 $\Delta t \gg C(s)$。
+
+### 2. 经验贝叶斯冷启动收缩估计（Empirical Bayes Shrinkage）
+
+如果纯粹依赖在线学习，新机器冷启动（$n=0$）阶段会在 `gh api`、Python 脚本等命令上反复误报；如果只用固定静态阈值，又无法适配不同电脑的 CPU 与网络速度。
+
+因此采用**经验贝叶斯收缩估计**，将内置脱敏实测先验 $\mu_0(s)$（伪样本权重 $w_0 = 2.0$）与本机最近 $N_{\max}=12$ 次干净完成样本的 85 分位数 $\hat{q}_{0.85}(s)$ 加权融合：
+
+$$\hat{\tau}_{0.85}(s) = \frac{w_0 \cdot \mu_0(s) + n \cdot \hat{q}_{0.85}(s)}{w_0 + n}, \qquad \hat{q}_{0.85}(s) = \operatorname{Quantile}_{0.85}\!\left(t_1, \dots, t_n\right)$$
+
+* **冷启动（$n = 0$）**：$\hat{\tau}_{0.85}(s) = \mu_0(s)$，直接套用脱敏实测基线（写/改文件 $2.5\,\text{s}$、本地 `git`/`rm` $3.0\,\text{s}$、只读安全命令 $3.5\,\text{s}$、沙箱内 `python3` 脚本 $4.5\,\text{s}$、网络 CLI 如 `gh api`/`curl` $5.5\text{–}6.0\,\text{s}$、沙箱外 `BypassSandbox` 脚本 $2.2\text{–}2.5\,\text{s}$）。
+* **收敛期（$n \gg w_0$）**：先验权重 $\frac{w_0}{w_0+n} \to 0$，估计值平滑收敛到本机真实延迟分布。
+
+### 3. 自适应延迟决策函数
+
+令 $d_0(s)$ 为冷启动基线延迟，$d_{\min}(s)$ 为响应下界（沙箱外 $2.2\,\text{s}$、沙箱内 $2.5\,\text{s}$），$b(s) \ge 0$ 为误报自愈偏置，则自适应观察窗口 $d(s)$ 计算为：
+
+$$d_{\text{learned}}(s) = \alpha \cdot \hat{\tau}_{0.85}(s) + \beta + b(s)$$
+
+其中命令与 MCP 工具取 $\alpha = 1.45,\; \beta = 1.2$，文件工具取 $\alpha = 1.6,\; \beta = 1.2$；最终输出受上界 $C(s)$ 截断：
+
+$$d(s) = \operatorname{clip}\!\Big(\max\!\big(d_{\text{floor}}(s),\; d_{\text{learned}}(s)\big),\; d_{\min}(s),\; C(s)\Big)$$
+
+其中当自动放行累计次数 `autoCount` $< 2$ 时 $d_{\text{floor}}(s) = d_0(s)$，达到 $\ge 2$ 后放宽为 $d_{\min}(s)$，允许高速网络机器把阈值进一步压低。
+
+### 4. 防人工等待污染与误报自愈更新律
+
+当 `PostToolUse` 捕获到实际耗时 $\Delta t = t_{\text{post}} - t_{\text{pre}}$ 以及闹钟是否已触发的指示变量 $I_{\text{fired}} \in \{0, 1\}$ 时，按如下规则更新 `/tmp/agy_notify_stats.json`：
+
+* **情况 A（真实人工审批长等待，$\Delta t > C(s) + 1.0$）**：判定为 $H_1$，**丢弃本次 $\Delta t$**（绝不写入样本队列，避免一次 60 秒的人工犹豫拉坏未来报警阈值），并温和衰减历史误报偏置：
+
+$$b_{k+1}(s) = \max\!\big(0,\; b_k(s) - 0.5\big)$$
+
+* **情况 B（自动放行完成，$\Delta t \le C(s) + 1.0$）**：判定为 $H_0$，将 $\Delta t$ 写入近 12 次滑动窗口，并按指示变量更新自愈偏置：
+
+$$b_{k+1}(s) = \begin{cases} \min\!\big(3.0,\; b_k(s) + 1.0\big), & I_{\text{fired}} = 1 \quad (\text{误报自愈：立即上调阈值}) \\ \max\!\big(0,\; b_k(s) - 0.15\big), & I_{\text{fired}} = 0 \quad (\text{正常静音：随样本吸收缓慢回落}) \end{cases}$$
+
+> 实测效果：若首次慢网络 `gh api`（8.9s）在 6s 处误报一次，下一次 `gh api` 阈值会立刻自愈上调至上界 $9.5\,\text{s}$ 附近实现零误报；而当你真的停在审批框 70 秒才点允许，系统自动记录 `skip_human_wait`，保持下一次审批依旧灵敏。
 
 ---
 
