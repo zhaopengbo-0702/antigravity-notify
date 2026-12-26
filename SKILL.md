@@ -85,8 +85,8 @@ If `~/.gemini/config/hooks.json` is updated while older conversations are open, 
 
 ### 3. Debug and Uninstall
 
-- **No banner visible**:
-  - macOS: Check System Settings -> Notifications -> `Antigravity` (or `AntigravityNotify`, and `Script Editor` if using fallback) and turn off Focus / Do Not Disturb.
+- **No banner visible or missing preview text**:
+  - macOS: On first run of `AntigravityNotify.app`, macOS requires enabling **Allow Notifications** once under System Settings -> Notifications -> `Antigravity` (or `AntigravityNotify`). Also verify **Show Previews** is set to Default/When Unlocked/Always (so question, command, and reply text previews appear), optionally set alert style to **Alerts** (`持续`), and disable Focus / Do Not Disturb.
   - Windows: Check Settings -> System -> Notifications and turn off Do Not Disturb / Focus Assist.
   - Linux: Verify `notify-send` (`libnotify-bin` / `libnotify`) is installed and a notification daemon is running.
 - **Inspect recent triggers**: `tail -n 30 /tmp/agy_notify_hook.log` (Unix) or `Get-Content "$env:TEMP\agy_notify_hook.log" -Tail 30` (Windows).
