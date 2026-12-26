@@ -82,6 +82,10 @@ If `~/.gemini/config/hooks.json` is updated while older conversations are open, 
    ```bash
    python3 ~/.local/share/antigravity-notify/notify_hook.py test
    ```
+3. **Guide first-time macOS users through the one-time permission step**:
+   - Tell the user explicitly: on the very first notification from the newly built `AntigravityNotify.app`, macOS will take them to **System Settings -> Notifications -> Antigravity** with **Allow Notifications** toggled off.
+   - Instruct them to flip **Allow Notifications** ON (blue), verify **Show Previews** is set to Default/When Unlocked/Always (so question/command/reply previews show), and optionally switch banner style to **Alerts (`持续`)** so banners stay visible until clicked.
+   - Re-run one live banner test and ask them to switch to another window and click the banner to verify it jumps straight back to Antigravity instead of Script Editor.
 
 ### 3. Debug and Uninstall
 

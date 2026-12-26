@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.2.1] - 2026-12-26
 
 ### Documentation
-- Added a dedicated macOS first-time setup section to `README.md` and `SKILL.md` explaining the one-time **Allow Notifications** toggle for `AntigravityNotify.app`, **Show Previews** settings to keep full message preview text visible, and the optional **Alerts (持续)** banner style.
+- Added a step-by-step macOS first-time setup walkthrough in `README.md` and `SKILL.md` guiding users through enabling **Allow Notifications** for `AntigravityNotify.app` once, verifying **Show Previews** for full text previews, optionally enabling **Alerts (持续)**, and testing click-to-focus back to Antigravity.
 
 ## [1.2.0] - 2026-12-26
 
