@@ -20,6 +20,106 @@ SMART_PRE_MATCHER = (
 SMART_POST_MATCHER = "run_command|write_file|edit_file|call_mcp_tool|mcp_.*"
 STRICT_PRE_MATCHER = "ask_question|ask_user_question|ask_custom_permission|write_file|edit_file"
 HOOK_KEYS = ("task-complete-sound", "need-decision-sound")
+DEFAULT_MAC_TARGET_BUNDLE_ID = "com.google.antigravity"
+MAC_HELPER_BUNDLE_ID = "com.antigravity-notify.helper"
+
+
+def build_mac_helper_applescript(target_bundle_id: str) -> str:
+    safe_bid = target_bundle_id.replace('"', "").replace("'", "").strip() or DEFAULT_MAC_TARGET_BUNDLE_ID
+    return f'''on handleActivation()
+\tset consumed to ""
+\ttry
+\t\tset consumed to do shell script "if [ -f /tmp/agy_notify_mac_payload.txt ]; then tmp=/tmp/agy_notify_mac_$$.txt; mv /tmp/agy_notify_mac_payload.txt $tmp 2>/dev/null && cat $tmp && rm -f $tmp; fi"
+\tend try
+\tif consumed is not "" then
+\t\tset oldDelims to AppleScript's text item delimiters
+\t\tset AppleScript's text item delimiters to (character id 31)
+\t\tset parts to text items of consumed
+\t\tset AppleScript's text item delimiters to oldDelims
+\t\tset tTitle to "Antigravity"
+\t\tset tSub to ""
+\t\tset tMsg to ""
+\t\tif (count of parts) >= 1 then set tTitle to item 1 of parts
+\t\tif (count of parts) >= 2 then set tSub to item 2 of parts
+\t\tif (count of parts) >= 3 then set tMsg to item 3 of parts
+\t\tdisplay notification tMsg with title tTitle subtitle tSub
+\telse
+\t\tdo shell script "/usr/bin/open -b {safe_bid}"
+\tend if
+end handleActivation
+
+on run
+\thandleActivation()
+end run
+
+on reopen
+\thandleActivation()
+end reopen
+'''
+
+
+def install_mac_helper_app(script_dir: Path, target_bundle_id: str) -> Path | None:
+    if sys.platform != "darwin":
+        return None
+    osacompile = shutil.which("osacompile") or "/usr/bin/osacompile"
+    if not os.path.exists(osacompile):
+        return None
+
+    app_path = script_dir / "AntigravityNotify.app"
+    src_path = Path("/tmp") / f"agy_notify_helper_{os.getpid()}.applescript"
+    try:
+        src_path.write_text(build_mac_helper_applescript(target_bundle_id), encoding="utf-8")
+        if app_path.exists():
+            shutil.rmtree(app_path)
+        res = subprocess.run(
+            [osacompile, "-o", str(app_path), str(src_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            print(f"Warning: could not compile AntigravityNotify.app: {res.stderr.strip()}", file=sys.stderr)
+            return None
+
+        plist = app_path / "Contents" / "Info.plist"
+        plistbuddy = "/usr/libexec/PlistBuddy"
+        if os.path.exists(plistbuddy) and plist.is_file():
+            for key, kind, value in (
+                ("CFBundleIdentifier", "string", MAC_HELPER_BUNDLE_ID),
+                ("CFBundleName", "string", "Antigravity"),
+                ("CFBundleDisplayName", "string", "Antigravity"),
+                ("LSUIElement", "bool", "true"),
+            ):
+                set_res = subprocess.run(
+                    [plistbuddy, "-c", f"Set :{key} {value}", str(plist)],
+                    capture_output=True,
+                    check=False,
+                )
+                if set_res.returncode != 0:
+                    subprocess.run(
+                        [plistbuddy, "-c", f"Add :{key} {kind} {value}", str(plist)],
+                        capture_output=True,
+                        check=False,
+                    )
+
+        antigravity_icon = Path("/Applications/Antigravity.app/Contents/Resources/icon.icns")
+        target_icon = app_path / "Contents" / "Resources" / "applet.icns"
+        if antigravity_icon.is_file() and target_icon.parent.is_dir():
+            shutil.copy2(antigravity_icon, target_icon)
+
+        codesign = shutil.which("codesign") or "/usr/bin/codesign"
+        if os.path.exists(codesign):
+            subprocess.run(
+                [codesign, "--force", "--deep", "--sign", "-", str(app_path)],
+                capture_output=True,
+                check=False,
+            )
+        return app_path
+    finally:
+        try:
+            src_path.unlink()
+        except OSError:
+            pass
 
 
 def default_python_exe() -> str:
@@ -149,6 +249,16 @@ def parse_args() -> argparse.Namespace:
         help="Destination path for notify_hook.py (avoids ~/.gemini/config/scripts).",
     )
     parser.add_argument(
+        "--target-bundle-id",
+        default=DEFAULT_MAC_TARGET_BUNDLE_ID,
+        help="macOS bundle ID to activate when clicking a notification banner (default: com.google.antigravity).",
+    )
+    parser.add_argument(
+        "--skip-mac-helper",
+        action="store_true",
+        help="Skip compiling AntigravityNotify.app on macOS (falls back to osascript/Script Editor).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print planned changes without writing files.",
@@ -276,6 +386,11 @@ def main() -> int:
 
     if args.dry_run:
         print(f"[dry-run] Would copy {source_script} -> {script_path}")
+        if sys.platform == "darwin" and not args.skip_mac_helper:
+            print(
+                f"[dry-run] Would build macOS click-to-focus helper -> "
+                f"{script_path.parent / 'AntigravityNotify.app'} (target={args.target_bundle_id})"
+            )
         print(f"[dry-run] Would update {hooks_path} (mode={args.mode}):")
         print(rendered)
         return 0
@@ -285,12 +400,18 @@ def main() -> int:
     if os.name != "nt":
         script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+    helper_app = None
+    if sys.platform == "darwin" and not args.skip_mac_helper:
+        helper_app = install_mac_helper_app(script_path.parent, args.target_bundle_id)
+
     hooks_path.parent.mkdir(parents=True, exist_ok=True)
     backup = backup_file(hooks_path)
     hooks_path.write_text(rendered, encoding="utf-8")
 
     test_cmd = format_command([args.python_exe, str(script_path), "test"])
     print(f"Installed hook script -> {script_path}")
+    if helper_app:
+        print(f"Built macOS helper    -> {helper_app} (click activates {args.target_bundle_id})")
     print(f"Updated hooks config  -> {hooks_path} (mode={args.mode})")
     if backup:
         print(f"Backup saved          -> {backup}")

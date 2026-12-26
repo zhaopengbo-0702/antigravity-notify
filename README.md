@@ -24,7 +24,7 @@ Antigravity 目前暂未提供单独的 `PermissionRequest` Hook 事件，直接
 
 | 平台 / OS | 声音引擎 / Audio | 桌面弹窗 / Banner | 依赖 / Dependencies |
 | :--- | :--- | :--- | :--- |
-| **macOS** | `afplay -v 3.0` + `/System/Library/Sounds/*.aiff` | `osascript display notification` | 零额外依赖（系统自带 Python 3） |
+| **macOS** | `afplay -v 3.0` + `/System/Library/Sounds/*.aiff` | 自动编译的 `AntigravityNotify.app`（自带 Antigravity 图标，**点击横幅直接跳回 Antigravity**，不再误跳“脚本编辑器”） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
 | **Windows** | `winsound` + `C:\Windows\Media\*.wav` | PowerShell 原生 WinRT Toast（失败自动回退气泡通知） | 零额外依赖（Python 3 + 系统 PowerShell） |
 | **Linux** | 自动探测 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play` | `notify-send` | 桌面环境自带音频工具与 `libnotify` |
 
@@ -103,7 +103,7 @@ python3 scripts/install.py --uninstall
 ## 排查 / Troubleshooting
 
 * **有声音但没看到弹窗**：
-  * **macOS**：检查「系统设置 → 通知 → 脚本编辑器（Script Editor）」是否允许通知，并关闭勿扰模式。
+  * **macOS**：检查「系统设置 → 通知 → Antigravity / AntigravityNotify」（若回退到 `osascript` 则检查「脚本编辑器」）是否允许通知，并关闭勿扰模式。
   * **Windows**：检查「设置 → 系统 → 通知」并关闭专注助手 / 勿扰模式。
   * **Linux**：确认已安装 `notify-send`（如 `sudo apt install libnotify-bin`）且桌面通知守护进程正在运行。
 * **查看每次触发日志**：

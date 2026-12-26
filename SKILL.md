@@ -48,7 +48,8 @@ Available modes in [scripts/install.py](./scripts/install.py):
 - **Avoid protected script paths**: Do not store the runtime script inside `~/.gemini/config/scripts/` (protected by Antigravity's system boundary). Install to `~/.local/share/antigravity-notify/notify_hook.py` (Unix) or `%LOCALAPPDATA%\antigravity-notify\notify_hook.py` (Windows).
 - **Merge `hooks.json`, never overwrite**: Preserve unrelated hooks in `~/.gemini/config/hooks.json` and create a timestamped backup before writing.
 - **Sandbox testing caveat**: On macOS, `afplay` fails inside Antigravity's terminal sandbox (`AudioQueueStart failed (-66680)`) and desktop banners are blocked inside sandboxed tool runs. Run live `test` previews outside the sandbox (`BypassSandbox: true`); Antigravity hooks themselves run on the host outside the tool sandbox.
-- **No double audio**: Suppress native banner sounds (`osascript` without `sound name`; Windows Toast `<audio silent="true"/>`) so audio plays once via the dedicated sound player.
+- **No Script Editor hijack on macOS**: Direct `osascript -e 'display notification ...'` attributes banners to Script Editor (`com.apple.ScriptEditor2`), so clicking a banner opens Script Editor instead of Antigravity. On macOS, `scripts/install.py` compiles a tiny background helper bundle (`AntigravityNotify.app`, `LSUIElement=true`, copying Antigravity's icon) via built-in `osacompile`; clicking its banner runs `/usr/bin/open -b com.google.antigravity` to focus Antigravity directly without Automation TCC prompts. Note: `osacompile` needs host execution outside the terminal sandbox.
+- **No double audio**: Suppress native banner sounds (helper applet / `osascript` without `sound name`; Windows Toast `<audio silent="true"/>`) so audio plays once via the dedicated sound player.
 
 ## Workflow
 
@@ -85,7 +86,7 @@ If `~/.gemini/config/hooks.json` is updated while older conversations are open, 
 ### 3. Debug and Uninstall
 
 - **No banner visible**:
-  - macOS: Check System Settings -> Notifications -> Script Editor (`脚本编辑器`) and turn off Focus / Do Not Disturb.
+  - macOS: Check System Settings -> Notifications -> `Antigravity` (or `AntigravityNotify`, and `Script Editor` if using fallback) and turn off Focus / Do Not Disturb.
   - Windows: Check Settings -> System -> Notifications and turn off Do Not Disturb / Focus Assist.
   - Linux: Verify `notify-send` (`libnotify-bin` / `libnotify`) is installed and a notification daemon is running.
 - **Inspect recent triggers**: `tail -n 30 /tmp/agy_notify_hook.log` (Unix) or `Get-Content "$env:TEMP\agy_notify_hook.log" -Tail 30` (Windows).

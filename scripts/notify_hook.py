@@ -335,6 +335,28 @@ def show_banner(
 ) -> None:
     try:
         if IS_MAC:
+            helper_app = Path(__file__).resolve().parent / "AntigravityNotify.app"
+            custom_app = os.environ.get("AGY_NOTIFY_MAC_APP", "").strip()
+            if custom_app:
+                helper_app = Path(custom_app).expanduser()
+
+            if helper_app.is_dir():
+                payload_path = default_temp_dir() / "agy_notify_mac_payload.txt"
+                safe_parts = [
+                    p.replace("\x1f", " ").replace("\r", " ").replace("\n", " ")
+                    for p in (title, subtitle, message)
+                ]
+                tmp_payload = payload_path.with_name(f"{payload_path.name}.{os.getpid()}.tmp")
+                tmp_payload.write_text("\x1f".join(safe_parts), encoding="utf-8")
+                os.replace(tmp_payload, payload_path)
+                cmd = ["/usr/bin/open", "-g", "-a", str(helper_app)]
+                run_process(cmd, blocking=blocking)
+                log_event(
+                    cfg,
+                    f"banner platform=darwin via=helper_app title={title} subtitle={subtitle} msg={message[:40]}",
+                )
+                return
+
             cmd = [
                 "/usr/bin/osascript",
                 "-e",
@@ -345,7 +367,7 @@ def show_banner(
                 message,
             ]
             run_process(cmd, blocking=blocking)
-            log_event(cfg, f"banner platform=darwin title={title} subtitle={subtitle} msg={message[:40]}")
+            log_event(cfg, f"banner platform=darwin via=osascript title={title} subtitle={subtitle} msg={message[:40]}")
             return
 
         if IS_WIN:

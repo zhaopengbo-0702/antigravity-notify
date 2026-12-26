@@ -5,6 +5,15 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **macOS click-to-focus Antigravity (`AntigravityNotify.app`)**: `scripts/install.py` now compiles a zero-dependency background macOS helper bundle (`LSUIElement=true`, ad-hoc signed, with Antigravity's app icon) next to `notify_hook.py`.
+- `scripts/notify_hook.py` automatically delivers macOS banners through `AntigravityNotify.app` (falling back to `osascript` only if the helper bundle is absent).
+
+### Fixed
+- Fixed clicking macOS notification banners opening Script Editor (`脚本编辑器`) instead of returning to Antigravity; clicking any banner now activates `com.google.antigravity` directly via `/usr/bin/open -b com.google.antigravity`.
+
 ## [1.1.1] - 2026-12-26
 
 ### Changed
