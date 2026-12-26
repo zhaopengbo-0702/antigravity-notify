@@ -14,10 +14,11 @@ import sys
 import time
 from pathlib import Path
 
-STRICT_MATCHER = "ask_question|ask_user_question|ask_custom_permission|write_file|edit_file"
-AGGRESSIVE_MATCHER = (
-    "ask_question|ask_user_question|ask_custom_permission|run_command|write_file|edit_file"
+SMART_PRE_MATCHER = (
+    "ask_question|ask_user_question|ask_custom_permission|run_command|write_file|edit_file|call_mcp_tool|mcp_.*"
 )
+SMART_POST_MATCHER = "run_command|write_file|edit_file|call_mcp_tool|mcp_.*"
+STRICT_PRE_MATCHER = "ask_question|ask_user_question|ask_custom_permission|write_file|edit_file"
 HOOK_KEYS = ("task-complete-sound", "need-decision-sound")
 
 
@@ -48,17 +49,22 @@ def build_command(
     *,
     volume: str,
     debounce: str,
+    pending_delay: str,
     aggressive: bool,
     decision_sound: str | None,
     stop_sound: str | None,
     error_sound: str | None,
 ) -> str:
     parts = [python_exe, str(script_path), hook_mode]
+    if hook_mode == "post_tool":
+        return format_command(parts)
     if volume != "3.0":
         parts.extend(["--volume", volume])
     if debounce != "1.5":
         parts.extend(["--debounce", debounce])
-    if aggressive:
+    if hook_mode == "decision" and pending_delay != "4.0":
+        parts.extend(["--pending-delay", pending_delay])
+    if hook_mode == "decision" and aggressive:
         parts.append("--include-bypass-sandbox")
     if decision_sound:
         parts.extend(["--decision-sound", decision_sound])
@@ -97,9 +103,19 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("strict", "aggressive"),
-        default="strict",
-        help="strict (default): zero false alarms; aggressive: also alert on BypassSandbox run_command.",
+        choices=("smart", "strict", "aggressive"),
+        default="smart",
+        help=(
+            "smart (default): immediate alert for questions/plans + delayed approval watch "
+            "(PreToolUse + PostToolUse) so fast auto-approved commands stay silent while blocked "
+            "permission prompts alert; strict: ignore run_command completely; aggressive: also "
+            "alert immediately on BypassSandbox run_command."
+        ),
+    )
+    parser.add_argument(
+        "--pending-delay",
+        default="4.0",
+        help="Seconds before alerting on a pending tool approval in smart/aggressive mode (default: 4.0).",
     )
     parser.add_argument(
         "--volume",
@@ -178,8 +194,9 @@ def main() -> int:
             print(f"Nothing to remove in {hooks_path}")
         return 0
 
+    strict = args.mode == "strict"
     aggressive = args.mode == "aggressive"
-    matcher = AGGRESSIVE_MATCHER if aggressive else STRICT_MATCHER
+    effective_delay = "0" if strict else args.pending_delay
 
     hooks["task-complete-sound"] = {
         "Stop": [
@@ -191,6 +208,7 @@ def main() -> int:
                     "stop",
                     volume=args.volume,
                     debounce=args.debounce,
+                    pending_delay=effective_delay,
                     aggressive=False,
                     decision_sound=args.decision_sound,
                     stop_sound=args.stop_sound,
@@ -200,10 +218,11 @@ def main() -> int:
             }
         ]
     }
-    hooks["need-decision-sound"] = {
+
+    decision_block: dict = {
         "PreToolUse": [
             {
-                "matcher": matcher,
+                "matcher": STRICT_PRE_MATCHER if strict else SMART_PRE_MATCHER,
                 "hooks": [
                     {
                         "type": "command",
@@ -213,6 +232,7 @@ def main() -> int:
                             "decision",
                             volume=args.volume,
                             debounce=args.debounce,
+                            pending_delay=effective_delay,
                             aggressive=aggressive,
                             decision_sound=args.decision_sound,
                             stop_sound=args.stop_sound,
@@ -224,6 +244,33 @@ def main() -> int:
             }
         ]
     }
+
+    if not strict:
+        decision_block["PostToolUse"] = [
+            {
+                "matcher": SMART_POST_MATCHER,
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": build_command(
+                            args.python_exe,
+                            script_path,
+                            "post_tool",
+                            volume=args.volume,
+                            debounce=args.debounce,
+                            pending_delay=effective_delay,
+                            aggressive=False,
+                            decision_sound=None,
+                            stop_sound=None,
+                            error_sound=None,
+                        ),
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ]
+
+    hooks["need-decision-sound"] = decision_block
 
     rendered = json.dumps(hooks, indent=2, ensure_ascii=False) + "\n"
 

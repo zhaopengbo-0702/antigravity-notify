@@ -5,24 +5,34 @@ Supports macOS (afplay + osascript), Windows (winsound + PowerShell Toast/Balloo
 and Linux (paplay/pw-play/canberra-gtk-play/aplay + notify-send) with zero third-party
 dependencies.
 
-Usage:
-  notify_hook.py <decision|stop|test> [options]
-
-Options (override environment variables):
-  --volume FLOAT                Volume multiplier (default: 3.0; macOS afplay / Linux Pulse/PipeWire)
-  --debounce FLOAT              Debounce window in seconds (default: 1.5)
-  --decision-sound PATH         Custom audio file for decision alerts
-  --stop-sound PATH             Custom audio file for completion alerts
-  --error-sound PATH            Custom audio file for error alerts
-  --include-bypass-sandbox      Also alert on run_command with BypassSandbox=true
-  --log-file PATH               Custom log file path
-  --state-file PATH             Custom debounce state file path
+Modes (argv[1]):
+  - decision  : PreToolUse hook.
+                * Immediate alert for guaranteed user prompts (ask_question,
+                  ask_user_question, ask_custom_permission, write_file/edit_file
+                  with ArtifactMetadata.RequestFeedback == true).
+                * Smart pending-approval watch (default 4.0s delay) for tools
+                  that may show a permission dialog (run_command, write_file,
+                  edit_file, call_mcp_tool, mcp_*): writes a pending marker and
+                  spawns a detached watcher. If PostToolUse or Stop clears the
+                  marker before the delay expires (normal auto-approved fast
+                  execution), it stays completely silent; if still blocked after
+                  the delay, it plays the decision sound + banner preview.
+  - post_tool : PostToolUse hook; clears the pending marker for that toolCall.id
+                so fast auto-approved commands never trigger false alarms.
+  - stop      : Stop hook; clears all pending markers for the conversation, then
+                plays completion sound + reply preview on normal finish (when
+                fullyIdle != false), error sound on errors/limits, and stays
+                silent on USER_CANCELED.
+  - watch     : Internal detached timer mode spawned by `decision`.
+  - test      : Play all three sounds + banners sequentially to verify volume
+                and desktop notifications.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -46,6 +56,7 @@ DEFAULT_NOTIFICATIONS = {
 
 MAX_LOG_BYTES = 128 * 1024
 TRANSCRIPT_TAIL_BYTES = 64 * 1024
+ORPHAN_MARKER_AGE_SECONDS = 600.0
 
 ERROR_REASONS = {
     "ERROR",
@@ -127,6 +138,10 @@ def env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def short_hash(value: str) -> str:
+    return hashlib.sha1(value.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
 def resolve_default_sound(kind: str) -> str:
     if IS_MAC:
         mac_map = {
@@ -188,10 +203,12 @@ def resolve_default_sound(kind: str) -> str:
 class Config:
     volume: float
     debounce: float
+    pending_delay: float
     sounds: dict[str, str]
     include_bypass_sandbox: bool
     log_file: Path
     state_file: Path
+    pending_dir: Path
 
 
 def log_event(cfg: Config, message: str) -> None:
@@ -377,7 +394,6 @@ def play_sound(cfg: Config, kind: str, *, blocking: bool = False) -> bool:
             return True
 
         if IS_WIN:
-            # Windows MB_ICON constants: 0x30 exclamation, 0x00 ok/default, 0x10 critical hand
             beep_map = {"decision": "48", "stop": "0", "error": "16"}
             flag = beep_map.get(kind, "0")
             valid_path = sound_path if (sound_path and os.path.isfile(sound_path)) else ""
@@ -402,7 +418,6 @@ def play_sound(cfg: Config, kind: str, *, blocking: bool = False) -> bool:
             if sound_path and os.path.isfile(sound_path):
                 paplay = shutil.which("paplay")
                 if paplay:
-                    # PulseAudio normal volume is 65536; cap boost to 1.5x to prevent distortion
                     pa_vol = str(max(1, min(98304, int(65536 * min(cfg.volume, 1.5)))))
                     run_process([paplay, f"--volume={pa_vol}", sound_path], blocking=blocking)
                     log_event(cfg, f"play platform=linux player=paplay kind={kind} sound={os.path.basename(sound_path)}")
@@ -475,6 +490,111 @@ def notify(
     return play_sound(cfg, kind, blocking=blocking)
 
 
+def marker_path_for(cfg: Config, payload: dict) -> Path:
+    conv = str(payload.get("conversationId") or "default")
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    call_id = str(tool_call.get("id") or "").strip()
+    if not call_id:
+        step_idx = payload.get("stepIdx", "")
+        name = str(tool_call.get("name") or "")
+        call_id = f"step_{step_idx}_{name}"
+    return cfg.pending_dir / f"{short_hash(conv)}_{short_hash(call_id)}.json"
+
+
+def clear_conversation_markers(cfg: Config, conversation_id: str) -> None:
+    try:
+        if not cfg.pending_dir.is_dir():
+            return
+        prefix = f"{short_hash(conversation_id or 'default')}_"
+        now = time.time()
+        for entry in cfg.pending_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(prefix):
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+            else:
+                try:
+                    if now - entry.stat().st_mtime > ORPHAN_MARKER_AGE_SECONDS:
+                        entry.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+def spawn_pending_watcher(cfg: Config, payload: dict, message: str, tool_name: str) -> None:
+    try:
+        cfg.pending_dir.mkdir(parents=True, exist_ok=True)
+        marker = marker_path_for(cfg, payload)
+        token = f"{time.time():.6f}_{os.getpid()}"
+        marker.write_text(
+            json.dumps(
+                {
+                    "token": token,
+                    "tool": tool_name,
+                    "message": message,
+                    "createdAt": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "watch",
+            "--marker",
+            str(marker),
+            "--token",
+            token,
+            "--pending-delay",
+            f"{cfg.pending_delay:g}",
+            "--volume",
+            f"{cfg.volume:g}",
+            "--debounce",
+            f"{cfg.debounce:g}",
+            "--log-file",
+            str(cfg.log_file),
+            "--state-file",
+            str(cfg.state_file),
+            "--pending-dir",
+            str(cfg.pending_dir),
+            "--message",
+            message,
+        ]
+        if cfg.sounds.get("decision"):
+            cmd.extend(["--decision-sound", cfg.sounds["decision"]])
+        run_process(cmd, blocking=False)
+        log_event(cfg, f"watch armed tool={tool_name} delay={cfg.pending_delay:g}s msg={message[:40]}")
+    except Exception as exc:
+        log_event(cfg, f"watch_arm_error tool={tool_name} exc={exc}")
+
+
+def handle_watch(cfg: Config, marker_path: str, expected_token: str, message: str) -> None:
+    if cfg.pending_delay > 0:
+        time.sleep(cfg.pending_delay)
+    marker = Path(marker_path)
+    if not marker.is_file():
+        log_event(cfg, f"watch canceled marker={marker.name}")
+        return
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if expected_token and data.get("token") != expected_token:
+            log_event(cfg, f"watch token_mismatch marker={marker.name}")
+            return
+    except Exception:
+        return
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    log_event(cfg, f"watch fired marker={marker.name} msg={message[:40]}")
+    notify(cfg, "decision", message=message)
+
+
 def read_stdin_json(cfg: Config) -> dict:
     try:
         if sys.stdin is None or sys.stdin.isatty():
@@ -489,6 +609,22 @@ def read_stdin_json(cfg: Config) -> dict:
         return {}
 
 
+def build_pending_preview(name: str, args: dict) -> str:
+    if name == "run_command":
+        summary = clean_preview(str(args.get("toolSummary") or args.get("CommandLine") or ""), 68)
+        return f"命令审批：{summary}" if summary else "有命令等待你的审批，请回来确认"
+    if name in {"write_file", "edit_file"}:
+        target = clean_preview(os.path.basename(str(args.get("Path") or "")), 68)
+        return f"文件权限确认：{target}" if target else "有文件写入等待你的确认"
+    if name == "call_mcp_tool":
+        server = str(args.get("ServerName") or "").strip()
+        tool = str(args.get("ToolName") or "").strip()
+        label = clean_preview(f"{server}/{tool}".strip("/"), 68)
+        return f"工具审批：{label}" if label else "有外部工具调用等待你确认"
+    label = clean_preview(name, 68)
+    return f"操作审批：{label}" if label else "有操作正在等待你的确认"
+
+
 def handle_decision(cfg: Config, payload: dict) -> None:
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
@@ -501,11 +637,8 @@ def handle_decision(cfg: Config, payload: dict) -> None:
     if not isinstance(args, dict):
         args = {}
 
-    trigger_reason = None
-    custom_msg = None
-
+    # 1. Immediate alerts for 100%-guaranteed user prompts
     if name in {"ask_question", "ask_user_question"}:
-        trigger_reason = f"tool={name}"
         questions = args.get("questions")
         if isinstance(questions, list) and questions:
             first_q = questions[0]
@@ -515,31 +648,60 @@ def handle_decision(cfg: Config, payload: dict) -> None:
             custom_msg = f"提问：{preview}{suffix}" if preview else "模型向你提出了问题，等你选择后继续"
         else:
             custom_msg = "模型向你提出了问题，等你选择后继续"
-    elif name == "ask_custom_permission":
-        trigger_reason = f"tool={name}"
+        log_event(cfg, f"decision match tool={name}")
+        notify(cfg, "decision", message=custom_msg)
+        return
+
+    if name == "ask_custom_permission":
         grant = clean_preview(str(args.get("Grant") or ""), 68)
         custom_msg = f"权限申请：{grant}" if grant else "有自定义权限请求等待你确认"
-    elif cfg.include_bypass_sandbox and name == "run_command" and args.get("BypassSandbox") is True:
-        trigger_reason = "run_command:BypassSandbox"
-        summary = clean_preview(str(args.get("toolSummary") or args.get("CommandLine") or ""), 68)
-        custom_msg = f"命令审批：{summary}" if summary else "有沙箱外命令申请权限，等你点允许或拒绝"
-    elif name in {"write_file", "edit_file"}:
+        log_event(cfg, f"decision match tool={name}")
+        notify(cfg, "decision", message=custom_msg)
+        return
+
+    if name in {"write_file", "edit_file"}:
         meta = args.get("ArtifactMetadata")
         if isinstance(meta, dict) and meta.get("RequestFeedback") is True:
-            trigger_reason = f"{name}:RequestFeedback"
             summary = clean_preview(
                 str(meta.get("Summary") or os.path.basename(str(args.get("Path") or ""))), 68
             )
             custom_msg = f"计划确认：{summary}" if summary else "有计划或文档等待你审阅并点击确认"
+            log_event(cfg, f"decision match {name}:RequestFeedback")
+            notify(cfg, "decision", message=custom_msg)
+            return
 
-    if trigger_reason:
-        log_event(cfg, f"decision match {trigger_reason}")
+    if cfg.include_bypass_sandbox and name == "run_command" and args.get("BypassSandbox") is True:
+        summary = clean_preview(str(args.get("toolSummary") or args.get("CommandLine") or ""), 68)
+        custom_msg = f"命令审批：{summary}" if summary else "有沙箱外命令申请权限，等你点允许或拒绝"
+        log_event(cfg, "decision match run_command:BypassSandbox")
         notify(cfg, "decision", message=custom_msg)
-    else:
-        log_event(cfg, f"decision ignore tool={name}")
+        return
+
+    # 2. Smart pending-approval watch for tools that may trigger permission dialogs
+    is_watchable = name in {"run_command", "write_file", "edit_file", "call_mcp_tool"} or name.startswith("mcp_")
+    if is_watchable and cfg.pending_delay > 0:
+        preview = build_pending_preview(name, args)
+        spawn_pending_watcher(cfg, payload, preview, name)
+        return
+
+    log_event(cfg, f"decision ignore tool={name}")
+
+
+def handle_post_tool(cfg: Config, payload: dict) -> None:
+    marker = marker_path_for(cfg, payload)
+    if marker.is_file():
+        try:
+            marker.unlink()
+            tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+            name = str(tool_call.get("name") or "")
+            log_event(cfg, f"post_tool cleared tool={name} marker={marker.name}")
+        except OSError:
+            pass
 
 
 def handle_stop(cfg: Config, payload: dict) -> None:
+    clear_conversation_markers(cfg, str(payload.get("conversationId") or "default"))
+
     reason = str(payload.get("terminationReason") or "").strip().upper()
     err = str(payload.get("error") or "").strip()
     transcript_path = str(payload.get("transcriptPath") or "").strip()
@@ -566,17 +728,28 @@ def handle_stop(cfg: Config, payload: dict) -> None:
     notify(cfg, "stop", message=msg)
 
 
-def parse_args(argv: list[str]) -> tuple[str, Config]:
+def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument("mode", nargs="?", default="stop", choices=("decision", "stop", "test"))
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        default="stop",
+        choices=("decision", "post_tool", "stop", "watch", "test"),
+    )
     parser.add_argument("--volume", type=float, default=None)
     parser.add_argument("--debounce", type=float, default=None)
+    parser.add_argument("--pending-delay", type=float, default=None)
     parser.add_argument("--decision-sound", default=None)
     parser.add_argument("--stop-sound", default=None)
     parser.add_argument("--error-sound", default=None)
     parser.add_argument("--include-bypass-sandbox", action="store_true")
     parser.add_argument("--log-file", default=None)
     parser.add_argument("--state-file", default=None)
+    parser.add_argument("--pending-dir", default=None)
+    # Internal watch flags
+    parser.add_argument("--marker", default="")
+    parser.add_argument("--token", default="")
+    parser.add_argument("--message", default="")
 
     ns = parser.parse_args(argv)
 
@@ -588,11 +761,18 @@ def parse_args(argv: list[str]) -> tuple[str, Config]:
         default_debounce = float(os.environ.get("AGY_NOTIFY_DEBOUNCE", "1.5"))
     except ValueError:
         default_debounce = 1.5
+    try:
+        default_pending_delay = float(os.environ.get("AGY_NOTIFY_PENDING_DELAY", "4.0"))
+    except ValueError:
+        default_pending_delay = 4.0
 
     tmp_dir = default_temp_dir()
     log_path = Path(ns.log_file or os.environ.get("AGY_NOTIFY_LOG") or (tmp_dir / "agy_notify_hook.log"))
     state_path = Path(
         ns.state_file or os.environ.get("AGY_NOTIFY_STATE") or (tmp_dir / "agy_notify_hook_state.json")
+    )
+    pending_dir = Path(
+        ns.pending_dir or os.environ.get("AGY_NOTIFY_PENDING_DIR") or (tmp_dir / "agy_notify_pending")
     )
 
     sounds = {
@@ -610,21 +790,28 @@ def parse_args(argv: list[str]) -> tuple[str, Config]:
     cfg = Config(
         volume=max(0.1, ns.volume if ns.volume is not None else default_vol),
         debounce=max(0.0, ns.debounce if ns.debounce is not None else default_debounce),
+        pending_delay=max(0.0, ns.pending_delay if ns.pending_delay is not None else default_pending_delay),
         sounds=sounds,
         include_bypass_sandbox=ns.include_bypass_sandbox
         or env_bool("AGY_NOTIFY_INCLUDE_BYPASS_SANDBOX", False),
         log_file=log_path,
         state_file=state_path,
+        pending_dir=pending_dir,
     )
-    return ns.mode, cfg
+    return ns, cfg
 
 
 def main() -> int:
-    mode, cfg = parse_args(sys.argv[1:])
+    ns, cfg = parse_args(sys.argv[1:])
+    mode = ns.mode
+
+    if mode == "watch":
+        handle_watch(cfg, ns.marker, ns.token, ns.message)
+        return 0
 
     if mode == "test":
         samples = [
-            ("decision", "提问：确认采用这套跨平台提示音与弹窗方案吗？"),
+            ("decision", "命令审批：允许执行脚本并等待你确认"),
             ("stop", "任务已完成，所有检查均已通过。"),
             ("error", "工具执行超时或达到上限，请回来查看"),
         ]
@@ -637,6 +824,8 @@ def main() -> int:
 
     if mode == "decision":
         handle_decision(cfg, payload)
+    elif mode == "post_tool":
+        handle_post_tool(cfg, payload)
     elif mode == "stop":
         handle_stop(cfg, payload)
     else:

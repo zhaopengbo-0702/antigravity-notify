@@ -2,7 +2,21 @@
 
 跨平台（**macOS / Windows / Linux**）提示音 + 带真实消息预览的桌面弹窗 Skill（适用于 Google Antigravity 生命周期 Hooks，零第三方依赖）。
 
-A cross-platform Agent Skill and zero-dependency Python hook kit that gives Google Antigravity native desktop notification sounds and banner previews on **macOS, Windows, and Linux**—without false alarms during background runs or auto-approved commands.
+A cross-platform Agent Skill and zero-dependency Python hook kit that gives Google Antigravity native desktop notification sounds and banner previews on **macOS, Windows, and Linux**—catching command/file/MCP permission approval prompts while staying quiet on fast auto-approved commands.
+
+---
+
+## 核心亮点：智能审批延迟检测（`smart` 默认模式）
+
+Antigravity 目前暂未提供单独的 `PermissionRequest` Hook 事件，直接监听 `PreToolUse` 会把自动放行的命令也一起报警，而彻底关闭 `run_command` 又会漏掉需要你点“允许 / 拒绝”的命令弹窗。
+
+本工具通过 **`PreToolUse` + `PostToolUse` + `Stop` 联动** 解决这个痛点：
+* **选择题 / 审计划 / 自定义权限** → **0 秒立刻响** `Ping` + 弹问题/计划预览。
+* **命令 / 文件 / MCP 权限弹窗**（不管是沙箱内 `gh`/`python3` 还是沙箱外 `BypassSandbox`）→ `PreToolUse` 埋下标记并启动后台延迟观察（默认 **4 秒**）：
+  * 如果命令被自动放行且在 4 秒内跑完 → `PostToolUse` 瞬间取消闹钟，**全程静音、零误报**；
+  * 如果卡在“允许 / 拒绝”卡片等你点超过 4 秒 → **立刻响 `Ping` 并弹出命令摘要预览**叫你回来点！
+* **整轮任务完成** → 响 `Glass` + 自动从 `transcriptPath` 读取**最新回复正文预览**（等待子 Agent/后台任务的 `fullyIdle: false` 和手动取消 `USER_CANCELED` 自动静音）。
+* **任务报错 / 达到上限** → 响 `Basso` + 报错预览。
 
 ---
 
@@ -16,20 +30,13 @@ A cross-platform Agent Skill and zero-dependency Python hook kit that gives Goog
 
 ---
 
-## 触发规则 / Trigger Matrix
+## 触发模式对比 / Modes
 
-| 场景 / Scenario | 触发条件 / Trigger | 默认声音 / Default Sound | 弹窗预览 / Banner Preview |
-| :--- | :--- | :--- | :--- |
-| **需要你判断 / Decision** | 选择题 (`ask_question` / `ask_user_question`)、自定义权限 (`ask_custom_permission`)、计划/文档确认 (`RequestFeedback: true`) | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | 具体问题内容 / 权限内容 / 计划摘要 |
-| **任务完成 / Completed** | `Stop` 正常结束且 `fullyIdle != false` | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | 自动读取 `transcriptPath` 中最新一条回复正文预览 |
-| **报错中断 / Error** | `Stop` 为 `ERROR` / `MAX_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` 等 | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | 具体报错预览 |
-| **静音 / Silent** | 手动取消 (`USER_CANCELED`)、等待子 Agent/后台任务 (`fullyIdle: false`)、普通命令、普通文件读写 | 无 / None | 无 / None |
-
-### 为什么默认不监听 `run_command`？
-Antigravity 目前支持 6 个 Hook 事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`PreInvocation`、`PostInvocation`、`Stop`），暂未提供单独的 `PermissionRequest` 事件。`PreToolUse` 无法预知某条命令是被 Always Allow 自动放行还是会弹窗等待确认：
-
-* **`strict` 模式（默认，零误报）**：忽略 `run_command`，只在 100% 需要你交互（选择题 / 计划审阅 / 自定义权限）、任务彻底完成或报错时提醒。
-* **`aggressive` 模式（宁可多响也不漏）**：额外对 `run_command (BypassSandbox: true)` 提醒（自动放行的沙箱外命令也会响）。
+| 模式 / Mode | 行为 / Behavior | 适用人群 |
+| :--- | :--- | :--- |
+| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 4s）才响；快命令静音 | 既不想漏审批弹窗，又不想被日常快命令吵到 |
+| **`strict`** | 彻底不监听 `run_command`，仅选择题 / 计划审阅 / 自定义权限 / 完成 / 报错响 | 追求绝对零误报，不关心命令审批弹窗 |
+| **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
 
 ---
 
@@ -50,11 +57,11 @@ git clone https://github.com/zhaopengbo-0702/antigravity-notify.git \
 
 **macOS / Linux：**
 ```bash
-# 默认 strict 模式（零误报，3.0 倍音量）
+# 默认 smart 模式（4 秒智能审批检测 + 3.0 倍音量）
 python3 scripts/install.py
 
-# 如需连沙箱外命令审批也一起提示（aggressive 模式）
-python3 scripts/install.py --mode aggressive
+# 调整延迟秒数或音量
+python3 scripts/install.py --pending-delay 5.0 --volume 2.5
 
 # 试听声音并查看 3 条带预览的系统弹窗
 python3 ~/.local/share/antigravity-notify/notify_hook.py test
@@ -62,10 +69,7 @@ python3 ~/.local/share/antigravity-notify/notify_hook.py test
 
 **Windows (PowerShell / CMD)：**
 ```powershell
-# 默认 strict 模式
 py -3 scripts\install.py
-
-# 试听声音并查看 3 条带预览的桌面通知
 py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 ```
 
@@ -75,16 +79,17 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 
 ## 自定义参数 / Customization
 
-所有参数都通过**跨平台 CLI 参数**（同时兼容 macOS/Linux `sh` 与 Windows `cmd`）或环境变量控制：
+所有参数均通过跨平台 CLI 参数（兼容 Unix `sh` 与 Windows `cmd`）或环境变量控制：
 
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
+| `--mode` | — | `smart` | `smart` / `strict` / `aggressive` |
+| `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `4.0` | 命令/工具卡住几秒后触发审批提醒（`0` 表示关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
-| `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策提示音路径 |
+| `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |
 | `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径 |
 | `--error-sound` | `AGY_NOTIFY_ERROR_SOUND` | 系统默认 | 自定义报错提示音路径 |
-| `--mode aggressive` | `AGY_NOTIFY_INCLUDE_BYPASS_SANDBOX=1` | `strict` | 开启沙箱外命令提醒 |
 | `--log-file` | `AGY_NOTIFY_LOG` | `/tmp` 或 `%TEMP%` 下 `agy_notify_hook.log` | 排查日志路径（自动限制 128 KB） |
 
 ### 卸载 / Uninstall
@@ -104,7 +109,7 @@ python3 scripts/install.py --uninstall
 * **查看每次触发日志**：
   * macOS / Linux：`tail -n 30 /tmp/agy_notify_hook.log`
   * Windows：`Get-Content "$env:TEMP\agy_notify_hook.log" -Tail 30`
-* **修改 `hooks.json` 后旧对话未生效**：新开一个对话窗口或重启 Antigravity 即可加载最新配置。
+* **修改 `hooks.json` 后旧对话未生效**：新开一个对话窗口或重启 Antigravity 即可加载最新 `PreToolUse` / `PostToolUse` 规则。
 
 ## License
 
