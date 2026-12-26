@@ -1,0 +1,25 @@
+{
+  "task-complete-sound": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ~/.local/share/antigravity-notify/notify_hook.py stop",
+        "timeout": 10
+      }
+    ]
+  },
+  "need-decision-sound": {
+    "PreToolUse": [
+      {
+        "matcher": "ask_question|ask_user_question|ask_custom_permission|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.local/share/antigravity-notify/notify_hook.py decision",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
