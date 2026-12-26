@@ -1,135 +1,204 @@
 # antigravity-notify
 
-跨平台（**macOS / Windows / Linux**）提示音 + 带真实消息预览的桌面弹窗 Skill（适用于 Google Antigravity 生命周期 Hooks，零第三方依赖）。
+**Google Antigravity 跨平台（macOS / Windows / Linux）提示音 + 带真实文字预览的桌面通知 Skill**（零第三方依赖）。
 
-A cross-platform Agent Skill and zero-dependency Python hook kit that gives Google Antigravity native desktop notification sounds and banner previews on **macOS, Windows, and Linux**—catching command/file/MCP permission approval prompts while staying quiet on fast auto-approved commands.
-
----
-
-## 核心亮点：智能审批延迟检测（`smart` 默认模式）
-
-Antigravity 目前暂未提供单独的 `PermissionRequest` Hook 事件，直接监听 `PreToolUse` 会把自动放行的命令也一起报警，而彻底关闭 `run_command` 又会漏掉需要你点“允许 / 拒绝”的命令弹窗。
-
-本工具通过 **`PreToolUse` + `PostToolUse` + `Stop` 联动** 解决这个痛点：
-* **选择题 / 审计划 / 自定义权限** → **0 秒立刻响** `Ping` + 弹问题/计划预览。
-* **命令 / 文件 / MCP 权限弹窗**（不管是沙箱内 `gh`/`python3` 还是沙箱外 `BypassSandbox`）→ `PreToolUse` 埋下标记并启动后台延迟观察（默认 **2 秒**）：
-  * 如果命令被自动放行且在 2 秒内跑完 → `PostToolUse` 瞬间取消闹钟，**全程静音、零误报**；
-  * 如果卡在“允许 / 拒绝”卡片等你点超过 2 秒 → **立刻响 `Ping` 并弹出命令摘要预览**叫你回来点！
-* **整轮任务完成** → 响 `Glass` + 自动从 `transcriptPath` 读取**最新回复正文预览**（等待子 Agent/后台任务的 `fullyIdle: false` 和手动取消 `USER_CANCELED` 自动静音）。
-* **任务报错 / 达到上限** → 响 `Basso` + 报错预览。
+用 Antigravity 干活时你可以放心切去刷网页、看论文或写文档——需要你点「允许 / 拒绝」、AI 给你出选择题、整个活干完了、或者报错卡住了，都会自动**放大音量响铃 + 右上角弹出带真实文字预览的通知**；在 macOS 上**点一下通知直接跳回 Antigravity**（彻底告别误跳「脚本编辑器」）。
 
 ---
 
-## 跨平台支持 / Platform Support
+## 完整手把手教程（零基础一步一步跟着做）
 
-| 平台 / OS | 声音引擎 / Audio | 桌面弹窗 / Banner | 依赖 / Dependencies |
-| :--- | :--- | :--- | :--- |
-| **macOS** | `afplay -v 3.0` + `/System/Library/Sounds/*.aiff` | 自动编译的 `AntigravityNotify.app`（自带 Antigravity 图标，**点击横幅直接跳回 Antigravity**，不再误跳“脚本编辑器”） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
-| **Windows** | `winsound` + `C:\Windows\Media\*.wav` | PowerShell 原生 WinRT Toast（失败自动回退气泡通知） | 零额外依赖（Python 3 + 系统 PowerShell） |
-| **Linux** | 自动探测 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play` | `notify-send` | 桌面环境自带音频工具与 `libnotify` |
+### 第 1 步：下载仓库（两种方式二选一）
 
----
+#### 方式 A：装成 Antigravity Skill，让 AI 自己帮你装（最省事）
 
-## 触发模式对比 / Modes
-
-| 模式 / Mode | 行为 / Behavior | 适用人群 |
-| :--- | :--- | :--- |
-| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 2s）才响；快命令静音 | 既不想漏审批弹窗，又不想被日常快命令吵到 |
-| **`strict`** | 彻底不监听 `run_command`，仅选择题 / 计划审阅 / 自定义权限 / 完成 / 报错响 | 追求绝对零误报，不关心命令审批弹窗 |
-| **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
-
----
-
-## 安装 / Installation
-
-### 方式一：作为 Antigravity Skill 安装（推荐）
-
-克隆到 Antigravity 全局 Skills 目录（或项目内 `.agents/skills/`）：
-
-```bash
-git clone https://github.com/zhaopengbo-0702/antigravity-notify.git \
-  ~/.gemini/config/skills/antigravity-notify
-```
-
-安装后直接在 Antigravity 对话中说：“帮我配置提示音和弹窗预览”即可由 Agent 自动完成跨平台安装、调优与测试。
-
-### 方式二：一键命令行安装 Hook
+打开终端（macOS 按 `Cmd + Space` 搜 `终端` / Windows 打开 PowerShell），复制粘贴下面命令并回车：
 
 **macOS / Linux：**
 ```bash
-# 默认 smart 模式（2 秒智能审批检测 + 3.0 倍音量）
+git clone https://github.com/zhaopengbo-0702/antigravity-notify.git ~/.gemini/config/skills/antigravity-notify
+```
+
+**Windows (PowerShell)：**
+```powershell
+git clone https://github.com/zhaopengbo-0702/antigravity-notify.git "$HOME\.gemini\config\skills\antigravity-notify"
+```
+
+装好后，新开一个 Antigravity 对话直接跟它说：
+> 「帮我用 `antigravity-notify` 配置提示音和弹窗预览」
+
+AI 就会自动帮你跑完后面的安装和测试步骤。
+
+#### 方式 B：自己手动一键安装（2 分钟搞定）
+
+在终端把仓库克隆到本地并进入目录：
+
+```bash
+git clone https://github.com/zhaopengbo-0702/antigravity-notify.git
+cd antigravity-notify
+```
+
+---
+
+### 第 2 步：运行一键安装脚本
+
+在 `antigravity-notify` 目录里运行对应系统的安装命令（零第三方依赖，用系统自带 Python 3 即可）：
+
+**macOS / Linux：**
+```bash
 python3 scripts/install.py
-
-# 调整延迟秒数或音量
-python3 scripts/install.py --pending-delay 4.0 --volume 2.5
-
-# 试听声音并查看 3 条带预览的系统弹窗
-python3 ~/.local/share/antigravity-notify/notify_hook.py test
 ```
 
 **Windows (PowerShell / CMD)：**
 ```powershell
 py -3 scripts\install.py
-py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 ```
 
-> `scripts/install.py` 会自动备份原有的 `~/.gemini/config/hooks.json`，仅合并 `task-complete-sound` 和 `need-decision-sound` 两个键，不会覆盖你的其他 Hook。
+安装脚本会自动帮你做 3 件事：
+1. 把核心脚本复制到安全目录（macOS/Linux 在 `~/.local/share/antigravity-notify/`，Windows 在 `%LOCALAPPDATA%\antigravity-notify\`），避开 Antigravity 的受保护配置目录。
+2. **自动备份**你原有的 `~/.gemini/config/hooks.json`，只安全合并 `task-complete-sound` 和 `need-decision-sound` 两条规则，**不会覆盖你的其他 Hook**。
+3. **macOS 专属**：自动在脚本同目录编译一个不占 Dock 栏的极简小程序 **`AntigravityNotify.app`**（带 Antigravity 图标），专门负责发通知并在你点击横幅时直接切回 Antigravity。
 
 ---
 
-## 自定义参数 / Customization
+### 第 3 步：首次运行测试 & 打开系统通知开关（关键！）
 
-所有参数均通过跨平台 CLI 参数（兼容 Unix `sh` 与 Windows `cmd`）或环境变量控制：
+先在终端跑一次测试命令，会依次播放 3 声提示音并弹出 3 条带文字预览的通知：
+
+**macOS / Linux：**
+```bash
+python3 ~/.local/share/antigravity-notify/notify_hook.py test
+```
+
+**Windows (PowerShell)：**
+```powershell
+py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
+```
+
+#### macOS 用户必看（只做这一次，以后永久生效）：
+
+1. **第一次跑测试时，如果系统弹出授权提示，或者带你跳进了「系统设置 → 通知 → Antigravity」——别慌，这就是对了！**
+   * 因为 `AntigravityNotify.app` 是刚新建的小程序，macOS 第一次发通知前默认把它的开关关着。
+2. **把页面最上方的「允许通知」开关打开（变成蓝色）。**
+   * 开完以后就再也不会跳到系统设置页了。
+3. **顺手检查同一个页面里的下面两项（强烈推荐）：**
+   * **提醒样式**：默认「**临时**」会在约 5 秒后自动收起；如果你想离开屏幕一会儿回来还能一眼看到并点它跳回 Antigravity，建议改成「**持续**」（横幅会一直停在右上角等你点）。
+   * **显示预览**：确认设为「**默认 / 解锁时**」或「**始终**」，这样通知正文就能完整显示问题、命令摘要和最新回复文字，不会只剩标题。
+   * *(不用担心声音重音：提示音由 `afplay` 3 倍增益单独播放，横幅本身不附带系统提示音。)*
+4. **关掉系统设置窗口，重新跑一遍上面的 `test` 命令。**
+
+#### Windows / Linux 用户检查：
+* **Windows**：如果没看到右下角弹窗，去「设置 → 系统 → 通知」确认总开关已打开，并关闭「专注助手 / 勿扰模式」。
+* **Linux**：确保系统已安装 `notify-send`（Ubuntu/Debian 可运行 `sudo apt install libnotify-bin`），音频会自动选用 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play`。
+
+---
+
+### 第 4 步：亲自验证 3 个效果
+
+重新跑完 `test` 命令后，确认下面 3 件事全部正常：
+
+1. **听声音（3 种场景不同音效）**：
+   * 第 1 声 **`Ping`**（清脆“叮”）→ 需要你判断 / 点允许
+   * 第 2 声 **`Glass`**（柔和完成音）→ 整个任务完成
+   * 第 3 声 **`Basso`**（低沉提示音）→ 出错或达到上限中断
+2. **看文字预览**：右上角通知横幅里会直接显示具体的问题预览、命令摘要或最新回复正文，不用盲猜发生了什么。
+3. **测点击跳回（macOS 重点体验）**：
+   * 趁横幅还在右上角（或点开右上角通知中心），**先切去别的软件窗口（比如浏览器 / 访达），再点一下那条带 Antigravity 图标的通知**；
+   * 画面直接切回 **Antigravity**，不再跳到「脚本编辑器」，就说明 100% 搞定了！
+
+---
+
+### 第 5 步：新开一个对话窗口让规则全量生效
+
+Antigravity 已经开着的旧对话窗口可能会继续沿用旧的 `hooks.json` 缓存：
+* **新开一个对话**（或直接重启一次 Antigravity），之后所有新对话都会立刻按这套新规则工作。
+
+---
+
+### 第 6 步（可选）：按自己习惯微调参数或卸载
+
+觉得声音不够大、2 秒延迟想改长改短，或者想换音效？直接再跑一遍 `install.py` 覆盖参数即可（安全无损，自动备份）：
+
+```bash
+# 例 1：把音量调大到 4.0 倍，或者调小到 2.0 倍
+python3 scripts/install.py --volume 4.0
+
+# 例 2：觉得慢命令偶尔误响，把延迟审批检测从 2 秒拉长到 4 秒
+python3 scripts/install.py --pending-delay 4.0
+
+# 例 3：希望命令审批一律不响（绝对零误报，只响选择题/计划/完成/报错）
+python3 scripts/install.py --mode strict
+
+# 例 4：macOS 换别的系统提示音（/System/Library/Sounds/ 下任选）
+python3 scripts/install.py --decision-sound /System/Library/Sounds/Hero.aiff
+
+# 预览将要写入的 hooks.json 但不实际修改文件
+python3 scripts/install.py --dry-run
+
+# 完整卸载（只移除本工具的两条 Hook，保留你的其他配置并留备份）
+python3 scripts/install.py --uninstall
+```
+
+---
+
+## 什么时候会响？什么时候保持静音？
+
+Antigravity 目前支持 6 个生命周期 Hook 事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`PreInvocation`、`PostInvocation`、`Stop`），暂未提供单独的 `PermissionRequest` 事件。本工具通过 **`PreToolUse` + `PostToolUse` + `Stop` 联动** 精准区分“自动放行的快命令”和“卡住等你点的审批框”：
+
+| 场景 / Scenario | 触发条件 / Trigger | 延迟 / Timing | 默认声音 / Default Sound | 弹窗正文预览 / Preview |
+| :--- | :--- | :--- | :--- | :--- |
+| **AI 出选择题 / 审计划 / 特殊权限** | `ask_question` / `ask_user_question` / `ask_custom_permission` / `RequestFeedback: true` | **0 秒立刻响** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | 问题内容 / 权限内容 / 计划摘要 |
+| **命令 / 文件 / MCP 权限审批框** | `run_command`（无论沙箱内还是 `BypassSandbox`）、`write_file` / `edit_file`、`call_mcp_tool` / `mcp_*` 卡住未完成 | **卡住满 2 秒响**（可调） | 同上 | 具体命令摘要 / 目标文件名 / 工具名 |
+| **整轮任务完成** | `Stop` 正常结束且 `fullyIdle != false` | **立刻响** | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | 自动截取 `transcriptPath` 最新一条回复正文 |
+| **报错 / 超限中断** | `Stop` 为 `ERROR` / `MAX_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` 等 | **立刻响** | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | 具体报错信息预览 |
+| **静音不打扰** | 2 秒内自动跑完的日常快命令与文件读写、手动点停 (`USER_CANCELED`)、等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
+
+### 三种模式对比 / Modes
+
+| 模式 / Mode | 行为 / Behavior | 适合谁 |
+| :--- | :--- | :--- |
+| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 2 秒）才响；2 秒内跑完的快命令静音 | 既不想漏掉「允许 / 拒绝」审批框，又不想被日常快命令吵到 |
+| **`strict`** | 彻底不监听 `run_command`，只在选择题 / 计划审阅 / 自定义权限 / 完成 / 报错时响 | 追求绝对零误报，不需要命令审批提醒 |
+| **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
+
+---
+
+## 跨平台实现与参数速查
+
+| 平台 / OS | 声音引擎 / Audio | 桌面弹窗 / Banner | 依赖 / Dependencies |
+| :--- | :--- | :--- | :--- |
+| **macOS** | `afplay -v 3.0` + `/System/Library/Sounds/*.aiff` | 自动编译 `AntigravityNotify.app`（带 Antigravity 图标，点击直跳 Antigravity） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
+| **Windows** | `winsound` + `C:\Windows\Media\*.wav` | PowerShell 原生 WinRT Toast（失败自动回退托盘气泡） | 零额外依赖（Python 3 + 系统 PowerShell） |
+| **Linux** | 自动探测 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play` | `notify-send` | 桌面环境自带音频工具与 `libnotify` |
 
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
 | `--mode` | — | `smart` | `smart` / `strict` / `aggressive` |
 | `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `2.0` | 命令/工具卡住几秒后触发审批提醒（`0` 表示关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
-| `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
+| `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数（防连环爆响） |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |
 | `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径 |
 | `--error-sound` | `AGY_NOTIFY_ERROR_SOUND` | 系统默认 | 自定义报错提示音路径 |
+| `--target-bundle-id` | — | `com.google.antigravity` | macOS 点击通知横幅时激活的目标应用 Bundle ID |
 | `--log-file` | `AGY_NOTIFY_LOG` | `/tmp` 或 `%TEMP%` 下 `agy_notify_hook.log` | 排查日志路径（自动限制 128 KB） |
 
-### 卸载 / Uninstall
-
-```bash
-python3 scripts/install.py --uninstall
-```
-
 ---
 
-## macOS 首次使用手把手教程 / macOS First-Time Setup Guide
+## 常见问题排查 / Troubleshooting
 
-在 macOS 上，`scripts/install.py` 会自动生成一个不占 Dock 栏的小程序 **`AntigravityNotify.app`**（带 Antigravity 图标），用来替代会误跳「脚本编辑器」的系统 `osascript`——以后点任何右上角通知横幅都会**直接跳回 Antigravity**。
-
-**第一次跑测试或第一次触发通知时，按下面 4 步走一遍就行（只做一次，以后永久生效）：**
-
-1. **第一次触发时，系统会带你跳到「系统设置 → 通知 → Antigravity」——别慌，这就是对了！**
-   * 因为 `AntigravityNotify.app` 是刚新建的小程序，macOS 第一次发通知前默认把它的通知开关关着。
-2. **把页面最上方的「允许通知」开关打开（变成蓝色）**
-   * 打开后，以后就再也不会跳去系统设置页了。
-3. **顺手检查下面两项设置（推荐）**
-   * **提醒样式**：默认「**临时**」会在约 5 秒后自动收起；如果你想离开电脑回来也能一眼看到并点击跳回 Antigravity，建议改成「**持续**」（横幅会一直停在右上角等你点）。
-   * **显示预览**：保持「**默认 / 解锁时**」或选「**始终**」，这样弹窗正文就能完整显示具体问题、命令摘要和最新回复预览，不会只剩个标题。
-   * *(说明：提示音由 `afplay` 3 倍增益单独播放，横幅本身不带系统提示音，不用担心双声重叠。)*
-4. **验证一下点击跳回效果**
-   * 再跑一次测试命令：`python3 ~/.local/share/antigravity-notify/notify_hook.py test`
-   * 看到右上角带反重力图标的横幅弹出来后，**先切去别的软件窗口，再点一下那条通知**——能直接跳回 Antigravity 就彻底大功告成了！
-
----
-
-## 排查 / Troubleshooting
-
-* **有声音但没看到弹窗**：
-  * **macOS**：检查「系统设置 → 通知 → Antigravity / AntigravityNotify」（若回退到 `osascript` 则检查「脚本编辑器」）是否允许通知，并关闭勿扰模式。
-  * **Windows**：检查「设置 → 系统 → 通知」并关闭专注助手 / 勿扰模式。
-  * **Linux**：确认已安装 `notify-send`（如 `sudo apt install libnotify-bin`）且桌面通知守护进程正在运行。
-* **查看每次触发日志**：
+* **有声音但看不到右上角弹窗**：
+  * **macOS**：打开「系统设置 → 通知 → Antigravity」，确认「允许通知」已打开，且顶部未开启「勿扰 / 专注模式」。
+  * **Windows**：检查「设置 → 系统 → 通知」并关闭专注助手。
+  * **Linux**：确认已安装 `notify-send` 且通知守护进程正在运行。
+* **弹窗只显示标题、不显示正文预览**：
+  * 在 macOS「系统设置 → 通知 → Antigravity」里把「显示预览」改为「默认 / 解锁时」或「始终」。
+* **点通知跳进了「脚本编辑器」而不是 Antigravity**：
+  * 说明当前走的是兜底的 `osascript` 而非 `AntigravityNotify.app`。重新在 macOS 本机终端执行一次 `python3 scripts/install.py`（不要在沙箱里执行），确认输出 `Built macOS helper -> .../AntigravityNotify.app`。
+* **想知道刚才某次到底为什么响了或没响**：
   * macOS / Linux：`tail -n 30 /tmp/agy_notify_hook.log`
   * Windows：`Get-Content "$env:TEMP\agy_notify_hook.log" -Tail 30`
-* **修改 `hooks.json` 后旧对话未生效**：新开一个对话窗口或重启 Antigravity 即可加载最新 `PreToolUse` / `PostToolUse` 规则。
+* **改完配置后旧窗口没生效**：新开一个对话窗口或重启 Antigravity 即可。
 
 ## License
 

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.2.1] - 2026-12-26
 
 ### Documentation
-- Added a step-by-step macOS first-time setup walkthrough in `README.md` and `SKILL.md` guiding users through enabling **Allow Notifications** for `AntigravityNotify.app` once, verifying **Show Previews** for full text previews, optionally enabling **Alerts (持续)**, and testing click-to-focus back to Antigravity.
+- Rewrote `README.md` into a complete, beginner-friendly 6-step hand-holding guide (download/clone → one-command install → first-time macOS **Allow Notifications** / **Show Previews** / **Alerts (`持续`)** setup → 3-point live verification including click-to-Antigravity → reload new chats → customization & troubleshooting), plus aligned `SKILL.md` walkthrough instructions.
 
 ## [1.2.0] - 2026-12-26
 
