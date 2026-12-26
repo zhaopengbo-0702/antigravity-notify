@@ -5,6 +5,11 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-26
+
+### Changed
+- Reduced the default `smart` mode pending-approval watch delay (`--pending-delay` / `AGY_NOTIFY_PENDING_DELAY`) from `4.0s` to `2.0s` for faster feedback on permission dialogs while keeping fast auto-approved file edits and shell commands (< 2s) silent.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

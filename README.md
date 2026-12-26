@@ -12,9 +12,9 @@ Antigravity 目前暂未提供单独的 `PermissionRequest` Hook 事件，直接
 
 本工具通过 **`PreToolUse` + `PostToolUse` + `Stop` 联动** 解决这个痛点：
 * **选择题 / 审计划 / 自定义权限** → **0 秒立刻响** `Ping` + 弹问题/计划预览。
-* **命令 / 文件 / MCP 权限弹窗**（不管是沙箱内 `gh`/`python3` 还是沙箱外 `BypassSandbox`）→ `PreToolUse` 埋下标记并启动后台延迟观察（默认 **4 秒**）：
-  * 如果命令被自动放行且在 4 秒内跑完 → `PostToolUse` 瞬间取消闹钟，**全程静音、零误报**；
-  * 如果卡在“允许 / 拒绝”卡片等你点超过 4 秒 → **立刻响 `Ping` 并弹出命令摘要预览**叫你回来点！
+* **命令 / 文件 / MCP 权限弹窗**（不管是沙箱内 `gh`/`python3` 还是沙箱外 `BypassSandbox`）→ `PreToolUse` 埋下标记并启动后台延迟观察（默认 **2 秒**）：
+  * 如果命令被自动放行且在 2 秒内跑完 → `PostToolUse` 瞬间取消闹钟，**全程静音、零误报**；
+  * 如果卡在“允许 / 拒绝”卡片等你点超过 2 秒 → **立刻响 `Ping` 并弹出命令摘要预览**叫你回来点！
 * **整轮任务完成** → 响 `Glass` + 自动从 `transcriptPath` 读取**最新回复正文预览**（等待子 Agent/后台任务的 `fullyIdle: false` 和手动取消 `USER_CANCELED` 自动静音）。
 * **任务报错 / 达到上限** → 响 `Basso` + 报错预览。
 
@@ -34,7 +34,7 @@ Antigravity 目前暂未提供单独的 `PermissionRequest` Hook 事件，直接
 
 | 模式 / Mode | 行为 / Behavior | 适用人群 |
 | :--- | :--- | :--- |
-| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 4s）才响；快命令静音 | 既不想漏审批弹窗，又不想被日常快命令吵到 |
+| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 2s）才响；快命令静音 | 既不想漏审批弹窗，又不想被日常快命令吵到 |
 | **`strict`** | 彻底不监听 `run_command`，仅选择题 / 计划审阅 / 自定义权限 / 完成 / 报错响 | 追求绝对零误报，不关心命令审批弹窗 |
 | **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
 
@@ -57,11 +57,11 @@ git clone https://github.com/zhaopengbo-0702/antigravity-notify.git \
 
 **macOS / Linux：**
 ```bash
-# 默认 smart 模式（4 秒智能审批检测 + 3.0 倍音量）
+# 默认 smart 模式（2 秒智能审批检测 + 3.0 倍音量）
 python3 scripts/install.py
 
 # 调整延迟秒数或音量
-python3 scripts/install.py --pending-delay 5.0 --volume 2.5
+python3 scripts/install.py --pending-delay 4.0 --volume 2.5
 
 # 试听声音并查看 3 条带预览的系统弹窗
 python3 ~/.local/share/antigravity-notify/notify_hook.py test
@@ -84,7 +84,7 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
 | `--mode` | — | `smart` | `smart` / `strict` / `aggressive` |
-| `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `4.0` | 命令/工具卡住几秒后触发审批提醒（`0` 表示关闭） |
+| `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `2.0` | 命令/工具卡住几秒后触发审批提醒（`0` 表示关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |

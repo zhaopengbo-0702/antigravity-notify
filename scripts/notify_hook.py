@@ -10,7 +10,7 @@ Modes (argv[1]):
                 * Immediate alert for guaranteed user prompts (ask_question,
                   ask_user_question, ask_custom_permission, write_file/edit_file
                   with ArtifactMetadata.RequestFeedback == true).
-                * Smart pending-approval watch (default 4.0s delay) for tools
+                * Smart pending-approval watch (default 2.0s delay) for tools
                   that may show a permission dialog (run_command, write_file,
                   edit_file, call_mcp_tool, mcp_*): writes a pending marker and
                   spawns a detached watcher. If PostToolUse or Stop clears the
@@ -762,9 +762,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     except ValueError:
         default_debounce = 1.5
     try:
-        default_pending_delay = float(os.environ.get("AGY_NOTIFY_PENDING_DELAY", "4.0"))
+        default_pending_delay = float(os.environ.get("AGY_NOTIFY_PENDING_DELAY", "2.0"))
     except ValueError:
-        default_pending_delay = 4.0
+        default_pending_delay = 2.0
 
     tmp_dir = default_temp_dir()
     log_path = Path(ns.log_file or os.environ.get("AGY_NOTIFY_LOG") or (tmp_dir / "agy_notify_hook.log"))

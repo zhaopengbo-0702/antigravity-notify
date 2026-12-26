@@ -21,7 +21,7 @@ Configure zero-dependency desktop notification sounds and native notification ba
 | Event | Condition | Timing | Default Sound | Banner Preview |
 | :--- | :--- | :--- | :--- | :--- |
 | **Immediate decision** | `ask_question`, `ask_user_question`, `ask_custom_permission`, or `write_file` / `edit_file` with `ArtifactMetadata.RequestFeedback == true` | **0s (immediate)** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | Question text, permission grant, or plan summary |
-| **Permission approval box** | `run_command` (sandboxed or `BypassSandbox`), `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` that has NOT finished (`PostToolUse`) or stopped (`Stop`) after `--pending-delay` (default **4.0s**) | **4.0s delayed watch** | Same decision sound | Command summary, target filename, or MCP tool name |
+| **Permission approval box** | `run_command` (sandboxed or `BypassSandbox`), `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` that has NOT finished (`PostToolUse`) or stopped (`Stop`) after `--pending-delay` (default **2.0s**) | **2.0s delayed watch** | Same decision sound | Command summary, target filename, or MCP tool name |
 | **Task completed** | `Stop` with normal completion and `fullyIdle != false` | Immediate | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | Latest `PLANNER_RESPONSE` content from `transcriptPath` (falls back to `lastUserInput`) |
 | **Error / limit stop** | `Stop` with `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, or non-empty `error` | Immediate | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | Error message or latest reply preview |
 | **Silent (no alert)** | Fast auto-approved commands/edits finishing before `--pending-delay`, `USER_CANCELED`, and `fullyIdle == false` (waiting on subagents/background tasks) | None | None | None |
@@ -31,9 +31,9 @@ Configure zero-dependency desktop notification sounds and native notification ba
 Antigravity exposes six hook events (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) and **no dedicated `PermissionRequest` event**. A `PreToolUse` hook fires before Antigravity decides whether to auto-approve or show a permission dialog (for both sandboxed commands like `gh` and unsandboxed `BypassSandbox` commands).
 
 `smart` mode solves this cleanly:
-1. `PreToolUse` writes a per-`toolCall.id` marker file and spawns a detached background watcher (`notify_hook.py watch`) sleeping `--pending-delay` seconds (default `4.0`).
+1. `PreToolUse` writes a per-`toolCall.id` marker file and spawns a detached background watcher (`notify_hook.py watch`) sleeping `--pending-delay` seconds (default `2.0`).
 2. `PostToolUse` deletes that marker immediately when the tool finishes (and `Stop` deletes all markers for that conversation).
-3. If the command was auto-approved and finishes within 4 seconds, the watcher sees no marker and exits silently. If Antigravity blocked on a permission box waiting for the user, the marker is still present after 4 seconds and the watcher fires the sound + banner preview.
+3. If the command was auto-approved and finishes within 2 seconds, the watcher sees no marker and exits silently. If Antigravity blocked on a permission box waiting for the user, the marker is still present after 2 seconds and the watcher fires the sound + banner preview.
 
 Available modes in [scripts/install.py](./scripts/install.py):
 - **`smart` (default)**: Recommended balance — catches all permission boxes (even sandboxed commands) while keeping fast auto-approved commands silent. Trade-off: an auto-approved command that genuinely runs longer than `--pending-delay` without backgrounding will alert once.
@@ -55,11 +55,11 @@ Available modes in [scripts/install.py](./scripts/install.py):
 ### 1. Install or Update
 
 ```bash
-# Recommended smart mode (4.0s pending approval watch + 3.0x volume)
+# Recommended smart mode (2.0s pending approval watch + 3.0x volume)
 python3 ./scripts/install.py
 
-# Adjust pending approval delay (e.g., 5.0 seconds) or volume
-python3 ./scripts/install.py --pending-delay 5.0 --volume 2.5
+# Adjust pending approval delay (e.g., 4.0 seconds) or volume
+python3 ./scripts/install.py --pending-delay 4.0 --volume 2.5
 
 # Strict mode (never alert on run_command)
 python3 ./scripts/install.py --mode strict

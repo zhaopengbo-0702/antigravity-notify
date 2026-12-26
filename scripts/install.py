@@ -62,7 +62,7 @@ def build_command(
         parts.extend(["--volume", volume])
     if debounce != "1.5":
         parts.extend(["--debounce", debounce])
-    if hook_mode == "decision" and pending_delay != "4.0":
+    if hook_mode == "decision" and pending_delay != "2.0":
         parts.extend(["--pending-delay", pending_delay])
     if hook_mode == "decision" and aggressive:
         parts.append("--include-bypass-sandbox")
@@ -114,8 +114,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--pending-delay",
-        default="4.0",
-        help="Seconds before alerting on a pending tool approval in smart/aggressive mode (default: 4.0).",
+        default="2.0",
+        help="Seconds before alerting on a pending tool approval in smart/aggressive mode (default: 2.0).",
     )
     parser.add_argument(
         "--volume",
