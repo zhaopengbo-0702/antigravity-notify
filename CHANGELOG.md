@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to **antigravity-notify** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.1.0] - 2026-12-26
+
+### Added
+- **Smart delayed approval watcher (`smart` default mode)**: Combined `PreToolUse` + `PostToolUse` + `Stop` hooks in `scripts/notify_hook.py` (`decision`, `post_tool`, and detached `watch` modes) with a configurable `--pending-delay` (default `4.0s`).
+  - Catches real permission approval prompts for `run_command` (both sandboxed and `BypassSandbox`), `write_file` / `edit_file`, `call_mcp_tool`, and `mcp_*` tools once blocked past the delay threshold.
+  - Automatically cancels pending timers on `PostToolUse` (fast auto-approved commands stay completely silent) and clears all conversation markers on `Stop` (including `USER_CANCELED`), plus prunes stale orphan markers.
+- Added `--mode smart|strict|aggressive` and `--pending-delay` CLI options to `scripts/install.py`, with automatic `PostToolUse` hook registration in `smart` and `aggressive` modes.
+- Updated `examples/hooks.json`, `SKILL.md`, and `README.md` with the new three-mode comparison and `PostToolUse` configuration.
+
+### Fixed
+- Fixed missed alerts on Antigravity command approval cards (e.g., sandboxed CLI commands such as `gh` or external scripts prompting `Allow once / Always allow`) that were previously silenced in strict mode.
+
+## [1.0.0] - 2026-12-26
+
+### Added
+- Initial cross-platform release of the `antigravity-notify` Agent Skill supporting **macOS** (`afplay` + `osascript`), **Windows** (`winsound` + PowerShell WinRT Toast / Balloon fallback), and **Linux** (`paplay`/`pw-play`/`aplay`/`ffplay`/`canberra-gtk-play` + `notify-send`) with zero third-party dependencies.
+- Distinct alerts for user decisions (`Ping`), task completion (`Glass`), and error/limit stops (`Basso`) with default `3.0x` volume boost on macOS and `1.5s` debounce.
+- Real message preview banners extracted from `transcriptPath` (`PLANNER_RESPONSE` content) and `toolCall.args` (questions, custom permissions, plan feedback, commands).
+- Silence guards for `USER_CANCELED` and `fullyIdle: false` (waiting on subagents or background tasks).
+- Cross-platform CLI-flag installer/uninstaller (`scripts/install.py`) with automatic timestamped backups and non-destructive `hooks.json` merging.
+- Rotating diagnostic log (`agy_notify_hook.log`, capped at 128 KB) and `test` preview mode.
