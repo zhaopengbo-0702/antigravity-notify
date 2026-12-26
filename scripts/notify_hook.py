@@ -57,6 +57,51 @@ TRANSCRIPT_TAIL_BYTES = 64 * 1024
 ORPHAN_MARKER_AGE_SECONDS = 600.0
 MAX_TRACKED_SIGNATURES = 200
 MAX_SAMPLES_PER_SIG = 12
+PRIOR_WEIGHT = 2.0  # Empirical Bayes pseudo-sample weight for cold-start priors
+
+# Anonymized empirical cold-start baselines (prior_p85_sec, initial_delay_sec)
+# measured from real Antigravity tool executions on macOS (zero personal data).
+# Format: signature -> (prior_p85, cold_start_delay)
+DEFAULT_EMPIRICAL_PRIORS: dict[str, tuple[float, float]] = {
+    # File operations: observed 0.1s–1.0s (2.5s absorbs parallel cloud review jitter)
+    "tool:write_file": (0.6, 2.5),
+    "tool:edit_file": (0.6, 2.5),
+    # Fast local shell / git operations: observed 0.3s–1.2s
+    "cmd:rm": (0.8, 3.0),
+    "cmd:cp": (0.8, 3.0),
+    "cmd:mv": (0.8, 3.0),
+    "cmd:chmod": (0.8, 3.0),
+    "cmd:git:commit": (1.0, 3.0),
+    "cmd:git:add": (0.8, 3.0),
+    "cmd:git:init": (0.8, 3.0),
+    # Sandboxed Python / Node workloads: observed 0.5s–4.0s
+    "cmd:python3:inline": (1.2, 3.5),
+    "cmd:python3:script": (2.5, 4.5),
+    "cmd:node:script": (2.0, 4.0),
+    # High-risk unsandboxed scripts: keep fast alerts when permission prompt appears
+    "unsandboxed:cmd:python3:script": (1.0, 2.5),
+    "unsandboxed:cmd:python3:inline": (1.0, 2.5),
+    # Network CLIs: observed 4.0s–8.9s on macOS Antigravity
+    "cmd:gh:api": (4.5, 6.0),
+    "cmd:gh:repo": (4.5, 6.0),
+    "cmd:gh:pr": (4.0, 5.5),
+    "cmd:gh:issue": (3.5, 5.0),
+    "cmd:gh:auth": (3.0, 4.5),
+    "cmd:git:push": (4.0, 5.5),
+    "cmd:git:pull": (4.0, 5.5),
+    "cmd:git:fetch": (3.5, 5.0),
+    "cmd:git:clone": (4.5, 6.0),
+    "cmd:curl": (3.5, 5.5),
+    "cmd:wget": (3.5, 5.5),
+    # Package managers & build/test runners
+    "cmd:npm:install": (4.5, 6.0),
+    "cmd:npm:run": (3.5, 5.0),
+    "cmd:pip:install": (4.5, 6.0),
+    "cmd:pip3:install": (4.5, 6.0),
+    "cmd:uv:run": (3.5, 5.0),
+    "cmd:brew:install": (4.5, 6.0),
+    "cmd:pytest": (4.0, 5.5),
+}
 
 ERROR_REASONS = {
     "ERROR",
@@ -534,6 +579,17 @@ def compute_wait_cap(name: str, args: dict) -> float:
     return 8.5
 
 
+def lookup_empirical_prior(sig: str, name: str) -> tuple[float, float] | None:
+    """Return (prior_p85, cold_start_delay) for a signature if an empirical baseline exists."""
+    if sig in DEFAULT_EMPIRICAL_PRIORS:
+        return DEFAULT_EMPIRICAL_PRIORS[sig]
+    if sig.startswith("cmd:python3:mod:"):
+        return (1.5, 3.5)
+    if name == "call_mcp_tool" or name.startswith("mcp_"):
+        return (2.0, 4.0)
+    return None
+
+
 def compute_adaptive_delay(
     cfg: Config,
     name: str,
@@ -552,50 +608,58 @@ def compute_adaptive_delay(
     samples = [float(x) for x in entry.get("samples", []) if isinstance(x, (int, float)) and x >= 0]
     auto_count = int(entry.get("autoCount", 0))
     fp_bump = float(entry.get("fpBump", 0.0))
+    prior = lookup_empirical_prior(sig, name)
 
-    # 1. File tools: fast when auto-approved (<0.5s), prompt quickly if protected
+    # 1. File tools: fast when auto-approved (<1.0s), 2.5s baseline absorbs parallel review jitter
     if name in {"write_file", "edit_file"}:
-        base = 2.0
+        prior_p85, base = prior if prior else (0.6, 2.5)
         if samples:
-            p85 = percentile(samples, 0.85)
-            delay = max(base, min(p85 * 1.6 + 1.0 + fp_bump, wait_cap))
-            return round(delay, 2), sig, f"adaptive_file(n={len(samples)},p85={p85:.1f}s)", wait_cap
-        return base, sig, "file_default", wait_cap
+            local_p85 = percentile(samples, 0.85)
+            n = len(samples)
+            blended_p85 = (PRIOR_WEIGHT * prior_p85 + n * local_p85) / (PRIOR_WEIGHT + n)
+            delay = max(base, min(blended_p85 * 1.6 + 1.2 + fp_bump, wait_cap))
+            return round(delay, 2), sig, f"adaptive_file(n={n},p85={blended_p85:.1f}s)", wait_cap
+        return round(min(base + fp_bump, wait_cap), 2), sig, "empirical_file_prior", wait_cap
 
     # 2. MCP tools: often involve network round-trips
     if name == "call_mcp_tool" or name.startswith("mcp_"):
-        base = 3.5
+        prior_p85, base = prior if prior else (2.0, 4.0)
         if samples:
-            p85 = percentile(samples, 0.85)
-            delay = max(2.5, min(p85 * 1.45 + 1.2 + fp_bump, wait_cap))
-            return round(delay, 2), sig, f"adaptive_mcp(n={len(samples)},p85={p85:.1f}s)", wait_cap
-        return base, sig, "mcp_default", wait_cap
+            local_p85 = percentile(samples, 0.85)
+            n = len(samples)
+            blended_p85 = (PRIOR_WEIGHT * prior_p85 + n * local_p85) / (PRIOR_WEIGHT + n)
+            delay = max(2.5, min(blended_p85 * 1.45 + 1.2 + fp_bump, wait_cap))
+            return round(delay, 2), sig, f"adaptive_mcp(n={n},p85={blended_p85:.1f}s)", wait_cap
+        return round(min(base + fp_bump, wait_cap), 2), sig, "empirical_mcp_prior", wait_cap
 
-    # 3. run_command: combine risk prior + learned execution distribution + WaitMsBeforeAsync cap
-    if feat["bypass_sandbox"] and auto_count == 0:
-        base = 2.2
+    # 3. run_command: Empirical Bayes cold-start prior + risk tier + online learning + WaitMs cap
+    if prior is not None:
+        prior_p85, base = prior
+        reason = "empirical_prior"
+    elif feat["bypass_sandbox"] and auto_count == 0:
+        prior_p85, base = 0.8, 2.2
         reason = "high_risk_bypass_unseen"
     elif (feat["risky_bin"] or feat["external_script"] or feat["complex_shell"]) and auto_count == 0:
-        base = 2.5
+        prior_p85, base = 1.0, 2.5
         reason = "high_risk_unseen"
     elif feat["readonly_safe"] and not feat["bypass_sandbox"]:
-        base = 4.0
+        prior_p85, base = 1.5, 3.5
         reason = "readonly_safe"
     else:
-        base = 3.2
+        prior_p85, base = 1.5, 3.2
         reason = "cmd_default"
 
     if samples:
-        p85 = percentile(samples, 0.85)
-        learned = p85 * 1.45 + 1.2 + fp_bump
-        # Once a signature has repeatedly auto-completed, allow stretching toward wait_cap
-        # so network/build commands like `gh api` stop triggering false alarms.
+        local_p85 = percentile(samples, 0.85)
+        n = len(samples)
+        blended_p85 = (PRIOR_WEIGHT * prior_p85 + n * local_p85) / (PRIOR_WEIGHT + n)
+        learned = blended_p85 * 1.45 + 1.2 + fp_bump
         floor = 2.2 if feat["bypass_sandbox"] else 2.5
         delay = max(floor, min(max(base if auto_count < 2 else floor, learned), wait_cap))
         return (
             round(delay, 2),
             sig,
-            f"adaptive(n={len(samples)},auto={auto_count},p85={p85:.1f}s,fp={fp_bump:.1f}s,cap={wait_cap:.1f}s)",
+            f"adaptive(n={n},auto={auto_count},p85={blended_p85:.1f}s,fp={fp_bump:.1f}s,cap={wait_cap:.1f}s)",
             wait_cap,
         )
 

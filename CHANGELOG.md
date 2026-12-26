@@ -5,6 +5,12 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-26
+
+### Added
+- **Anonymized empirical cold-start baselines (`DEFAULT_EMPIRICAL_PRIORS`)**: Pre-calibrated generic tool/CLI latency priors from real Antigravity measurements (zero personal paths or private data), covering file tools (`2.5s`), local shell/git (`3.0s`), sandboxed scripts (`4.5s`), network CLIs like `gh api` / `git push` / `curl` (`5.5s–6.0s`), MCP tools (`4.0s`), and unsandboxed scripts (`2.5s`).
+- **Empirical Bayes shrinkage blending (`PRIOR_WEIGHT = 2.0`)**: Smoothly blends the built-in cold-start baseline with each machine's own observed latencies as sample count `n` grows, eliminating first-run false-alarm bursts while still personalizing rapidly to local hardware and network speed.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added
