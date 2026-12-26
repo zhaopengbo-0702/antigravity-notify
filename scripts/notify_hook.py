@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
 """Cross-platform Antigravity lifecycle hook for notification sounds + banner previews.
 
-Supports macOS (afplay + osascript), Windows (winsound + PowerShell Toast/Balloon),
-and Linux (paplay/pw-play/canberra-gtk-play/aplay + notify-send) with zero third-party
-dependencies.
+Supports macOS (afplay + AntigravityNotify.app / osascript), Windows (winsound +
+PowerShell Toast/Balloon), and Linux (paplay/pw-play/canberra-gtk-play/aplay +
+notify-send) with zero third-party dependencies.
 
-Modes (argv[1]):
-  - decision  : PreToolUse hook.
-                * Immediate alert for guaranteed user prompts (ask_question,
-                  ask_user_question, ask_custom_permission, write_file/edit_file
-                  with ArtifactMetadata.RequestFeedback == true).
-                * Smart pending-approval watch (default 2.0s delay) for tools
-                  that may show a permission dialog (run_command, write_file,
-                  edit_file, call_mcp_tool, mcp_*): writes a pending marker and
-                  spawns a detached watcher. If PostToolUse or Stop clears the
-                  marker before the delay expires (normal auto-approved fast
-                  execution), it stays completely silent; if still blocked after
-                  the delay, it plays the decision sound + banner preview.
-  - post_tool : PostToolUse hook; clears the pending marker for that toolCall.id
-                so fast auto-approved commands never trigger false alarms.
-  - stop      : Stop hook; clears all pending markers for the conversation, then
-                plays completion sound + reply preview on normal finish (when
-                fullyIdle != false), error sound on errors/limits, and stays
-                silent on USER_CANCELED.
-  - watch     : Internal detached timer mode spawned by `decision`.
-  - test      : Play all three sounds + banners sequentially to verify volume
-                and desktop notifications.
+Adaptive Heuristic Pending-Approval Watch (default `--pending-delay auto`):
+  - Guaranteed prompts (`ask_question`, `ask_user_question`, `ask_custom_permission`,
+    `write_file`/`edit_file` with `ArtifactMetadata.RequestFeedback == true`) alert
+    immediately (0s).
+  - Tools that may show a permission box (`run_command`, `write_file`, `edit_file`,
+    `call_mcp_tool`, `mcp_*`) compute a per-signature delay combining:
+      1. Static risk heuristic (BypassSandbox, unseen risky CLIs, complex shell
+         constructs vs. fast read-only commands and file writes).
+      2. Online per-signature execution-time learning (P85 of recent auto-completed
+         runs stored in `agy_notify_stats.json`, plus automatic false-positive
+         self-adjustment when a command completes within `WaitMsBeforeAsync` right
+         after a watch fired).
+      3. `WaitMsBeforeAsync` upper bound (auto-approved `run_command` calls are
+         backgrounded by Antigravity at `WaitMsBeforeAsync`, firing `PostToolUse`,
+         whereas calls blocked on a permission dialog wait indefinitely).
+      4. Human-wait contamination guard (long waits exceeding the execution cap are
+         not recorded into normal execution-time samples).
 """
 
 from __future__ import annotations
@@ -34,8 +30,10 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,6 +55,8 @@ DEFAULT_NOTIFICATIONS = {
 MAX_LOG_BYTES = 128 * 1024
 TRANSCRIPT_TAIL_BYTES = 64 * 1024
 ORPHAN_MARKER_AGE_SECONDS = 600.0
+MAX_TRACKED_SIGNATURES = 200
+MAX_SAMPLES_PER_SIG = 12
 
 ERROR_REASONS = {
     "ERROR",
@@ -64,6 +64,85 @@ ERROR_REASONS = {
     "MAX_FORCED_INVOCATIONS",
     "MAX_TOKEN_BUDGET_EXCEEDED",
 }
+
+MULTI_SUBCOMMAND_BINS = {
+    "git",
+    "gh",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "uv",
+    "pip",
+    "pip3",
+    "brew",
+    "docker",
+    "kubectl",
+    "cargo",
+    "go",
+    "gcloud",
+    "aws",
+    "az",
+}
+
+RISKY_BINS = {
+    "gh",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "brew",
+    "npm",
+    "pnpm",
+    "yarn",
+    "pip",
+    "pip3",
+    "uv",
+    "docker",
+    "kubectl",
+    "sudo",
+    "open",
+    "osascript",
+    "osacompile",
+    "codesign",
+    "kill",
+    "pkill",
+    "killall",
+    "chmod",
+    "chown",
+    "launchctl",
+}
+
+READONLY_SAFE_BINS = {
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "rg",
+    "find",
+    "wc",
+    "pwd",
+    "echo",
+    "printf",
+    "which",
+    "command",
+    "stat",
+    "file",
+    "du",
+    "df",
+    "sw_vers",
+    "uname",
+    "date",
+    "env",
+    "printenv",
+    "true",
+    "false",
+    "test",
+}
+
+READONLY_GIT_SUBS = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files"}
 
 MAC_APPLESCRIPT_NOTIFY = (
     "on run argv\n"
@@ -203,12 +282,13 @@ def resolve_default_sound(kind: str) -> str:
 class Config:
     volume: float
     debounce: float
-    pending_delay: float
+    pending_delay: float | None  # None = adaptive heuristic ("auto"); 0 = disabled; >0 = fixed seconds
     sounds: dict[str, str]
     include_bypass_sandbox: bool
     log_file: Path
     state_file: Path
     pending_dir: Path
+    stats_file: Path
 
 
 def log_event(cfg: Config, message: str) -> None:
@@ -284,10 +364,303 @@ def should_debounce(cfg: Config, kind: str) -> bool:
 
     state[kind] = now
     try:
-        cfg.state_file.write_text(json.dumps(state), encoding="utf-8")
+        tmp = cfg.state_file.with_name(f"{cfg.state_file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, cfg.state_file)
     except Exception:
         pass
     return False
+
+
+# ---------------------------------------------------------------------------
+# Adaptive Heuristic Engine
+# ---------------------------------------------------------------------------
+
+
+def load_stats(cfg: Config) -> dict[str, dict]:
+    try:
+        if cfg.stats_file.is_file():
+            data = json.loads(cfg.stats_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_stats(cfg: Config, stats: dict[str, dict]) -> None:
+    try:
+        if len(stats) > MAX_TRACKED_SIGNATURES:
+            ordered = sorted(
+                stats.items(),
+                key=lambda kv: float(kv[1].get("updatedAt", 0.0)),
+                reverse=True,
+            )[:MAX_TRACKED_SIGNATURES]
+            stats = dict(ordered)
+        cfg.stats_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg.stats_file.with_name(f"{cfg.stats_file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(stats, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cfg.stats_file)
+    except Exception:
+        pass
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    s = sorted(values)
+    if len(s) == 1:
+        return s[0]
+    idx = (len(s) - 1) * p
+    lo = int(math.floor(idx))
+    hi = min(len(s) - 1, int(math.ceil(idx)))
+    frac = idx - lo
+    return s[lo] + (s[hi] - s[lo]) * frac
+
+
+def parse_command_tokens(command_line: str) -> list[str]:
+    """Extract tokens of the primary executable from a shell command line."""
+    # Split on top-level command separators to inspect the first meaningful command
+    # while skipping leading `cd <dir> &&` or simple `VAR=val` assignments.
+    segments = re.split(r"\s*(?:&&|\|\||;|\n)\s*", command_line.strip())
+    for seg in segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        # Strip leading VAR=val assignments
+        while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            tokens.pop(0)
+        if not tokens:
+            continue
+        first_base = os.path.basename(tokens[0]).lower()
+        # Skip pure directory changes / temp cleanup prefixes if another segment follows
+        if first_base in {"cd", "export", "unset", "mkdir", "rm"} and len(segments) > 1:
+            continue
+        return tokens
+    # Fallback to first non-empty segment
+    for seg in segments:
+        seg = seg.strip()
+        if seg:
+            try:
+                return shlex.split(seg)
+            except ValueError:
+                return seg.split()
+    return []
+
+
+def extract_tool_signature(name: str, args: dict) -> tuple[str, dict[str, bool]]:
+    """Build a stable signature and static risk features for a tool call."""
+    features = {
+        "bypass_sandbox": False,
+        "risky_bin": False,
+        "readonly_safe": False,
+        "complex_shell": False,
+        "external_script": False,
+    }
+
+    if name == "run_command":
+        cmd_line = str(args.get("CommandLine") or "").strip()
+        bypass = args.get("BypassSandbox") is True
+        features["bypass_sandbox"] = bypass
+        features["complex_shell"] = bool(re.search(r"\$\(|`|<\(", cmd_line))
+
+        tokens = parse_command_tokens(cmd_line)
+        if not tokens:
+            sig = "cmd:unknown"
+        else:
+            raw_bin = os.path.basename(tokens[0]).lower()
+            if raw_bin in {"python", "python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13"}:
+                raw_bin = "python3"
+            sub = ""
+            if len(tokens) > 1:
+                second = tokens[1]
+                if raw_bin in MULTI_SUBCOMMAND_BINS and not second.startswith("-"):
+                    sub = second.lower()
+                elif raw_bin == "python3":
+                    if second == "-c":
+                        sub = "inline"
+                    elif second == "-m" and len(tokens) > 2:
+                        sub = f"mod:{tokens[2].lower()}"
+                    elif not second.startswith("-"):
+                        sub = "script"
+                        features["external_script"] = True
+                elif raw_bin in {"bash", "sh", "zsh", "node"}:
+                    if not second.startswith("-"):
+                        sub = "script"
+                        features["external_script"] = True
+
+            if raw_bin in RISKY_BINS:
+                features["risky_bin"] = True
+            if raw_bin in READONLY_SAFE_BINS or (raw_bin == "git" and sub in READONLY_GIT_SUBS):
+                features["readonly_safe"] = True
+            if raw_bin == "rm" and any(t in {"-rf", "-fr", "-r"} for t in tokens[1:4]):
+                features["risky_bin"] = True
+
+            sig = f"cmd:{raw_bin}:{sub}" if sub else f"cmd:{raw_bin}"
+
+        if bypass:
+            sig = f"unsandboxed:{sig}"
+        return sig, features
+
+    if name in {"write_file", "edit_file"}:
+        return f"tool:{name}", features
+
+    if name == "call_mcp_tool":
+        server = str(args.get("ServerName") or "mcp").strip().lower()
+        tool = str(args.get("ToolName") or "call").strip().lower()
+        return f"mcp:{server}:{tool}", features
+
+    return f"tool:{name}", features
+
+
+def compute_wait_cap(name: str, args: dict) -> float:
+    """Upper bound on normal auto-approved execution before PostToolUse fires."""
+    if name == "run_command":
+        raw_wait = args.get("WaitMsBeforeAsync")
+        try:
+            wait_ms = float(raw_wait)
+            if wait_ms > 0:
+                # Antigravity backgrounds running commands after WaitMsBeforeAsync
+                return max(3.0, min(wait_ms / 1000.0 + 1.5, 11.5))
+        except (TypeError, ValueError):
+            pass
+        return 9.0
+    if name in {"write_file", "edit_file"}:
+        return 3.5
+    return 8.5
+
+
+def compute_adaptive_delay(
+    cfg: Config,
+    name: str,
+    args: dict,
+) -> tuple[float, str, str, float]:
+    """Return (delay_seconds, signature, reason_note, wait_cap)."""
+    sig, feat = extract_tool_signature(name, args)
+    wait_cap = compute_wait_cap(name, args)
+
+    # Fixed numeric delay explicitly requested by user
+    if cfg.pending_delay is not None:
+        return cfg.pending_delay, sig, f"fixed({cfg.pending_delay:g}s)", wait_cap
+
+    stats = load_stats(cfg)
+    entry = stats.get(sig) if isinstance(stats.get(sig), dict) else {}
+    samples = [float(x) for x in entry.get("samples", []) if isinstance(x, (int, float)) and x >= 0]
+    auto_count = int(entry.get("autoCount", 0))
+    fp_bump = float(entry.get("fpBump", 0.0))
+
+    # 1. File tools: fast when auto-approved (<0.5s), prompt quickly if protected
+    if name in {"write_file", "edit_file"}:
+        base = 2.0
+        if samples:
+            p85 = percentile(samples, 0.85)
+            delay = max(base, min(p85 * 1.6 + 1.0 + fp_bump, wait_cap))
+            return round(delay, 2), sig, f"adaptive_file(n={len(samples)},p85={p85:.1f}s)", wait_cap
+        return base, sig, "file_default", wait_cap
+
+    # 2. MCP tools: often involve network round-trips
+    if name == "call_mcp_tool" or name.startswith("mcp_"):
+        base = 3.5
+        if samples:
+            p85 = percentile(samples, 0.85)
+            delay = max(2.5, min(p85 * 1.45 + 1.2 + fp_bump, wait_cap))
+            return round(delay, 2), sig, f"adaptive_mcp(n={len(samples)},p85={p85:.1f}s)", wait_cap
+        return base, sig, "mcp_default", wait_cap
+
+    # 3. run_command: combine risk prior + learned execution distribution + WaitMsBeforeAsync cap
+    if feat["bypass_sandbox"] and auto_count == 0:
+        base = 2.2
+        reason = "high_risk_bypass_unseen"
+    elif (feat["risky_bin"] or feat["external_script"] or feat["complex_shell"]) and auto_count == 0:
+        base = 2.5
+        reason = "high_risk_unseen"
+    elif feat["readonly_safe"] and not feat["bypass_sandbox"]:
+        base = 4.0
+        reason = "readonly_safe"
+    else:
+        base = 3.2
+        reason = "cmd_default"
+
+    if samples:
+        p85 = percentile(samples, 0.85)
+        learned = p85 * 1.45 + 1.2 + fp_bump
+        # Once a signature has repeatedly auto-completed, allow stretching toward wait_cap
+        # so network/build commands like `gh api` stop triggering false alarms.
+        floor = 2.2 if feat["bypass_sandbox"] else 2.5
+        delay = max(floor, min(max(base if auto_count < 2 else floor, learned), wait_cap))
+        return (
+            round(delay, 2),
+            sig,
+            f"adaptive(n={len(samples)},auto={auto_count},p85={p85:.1f}s,fp={fp_bump:.1f}s,cap={wait_cap:.1f}s)",
+            wait_cap,
+        )
+
+    delay = max(2.0, min(base + fp_bump, wait_cap))
+    return round(delay, 2), sig, f"{reason}(cap={wait_cap:.1f}s)", wait_cap
+
+
+def record_completion_learning(
+    cfg: Config,
+    sig: str,
+    elapsed: float,
+    wait_cap: float,
+    watch_fired: bool,
+) -> None:
+    """Update per-signature latency stats without letting human waits contaminate samples."""
+    if not sig or elapsed < 0:
+        return
+
+    # If elapsed vastly exceeded wait_cap, it was almost certainly a human sitting
+    # on a permission dialog, NOT a normal auto-approved execution.
+    if elapsed > wait_cap + 1.0:
+        # Gently decay any stale false-positive bump since a real approval just happened.
+        stats = load_stats(cfg)
+        entry = stats.get(sig)
+        if isinstance(entry, dict) and float(entry.get("fpBump", 0.0)) > 0:
+            entry["fpBump"] = round(max(0.0, float(entry["fpBump"]) - 0.5), 2)
+            entry["updatedAt"] = time.time()
+            save_stats(cfg, stats)
+        log_event(cfg, f"learn skip_human_wait sig={sig} elapsed={elapsed:.1f}s cap={wait_cap:.1f}s")
+        return
+
+    stats = load_stats(cfg)
+    entry = stats.get(sig)
+    if not isinstance(entry, dict):
+        entry = {"samples": [], "autoCount": 0, "fpBump": 0.0}
+
+    samples = [float(x) for x in entry.get("samples", []) if isinstance(x, (int, float)) and x >= 0]
+    samples.append(round(elapsed, 2))
+    samples = samples[-MAX_SAMPLES_PER_SIG:]
+
+    auto_count = int(entry.get("autoCount", 0)) + 1
+    fp_bump = float(entry.get("fpBump", 0.0))
+
+    if watch_fired:
+        # Watch fired, yet the tool finished inside wait_cap -> self-heal false positive!
+        fp_bump = min(3.0, round(fp_bump + 1.0, 2))
+    elif fp_bump > 0:
+        # Slowly relax fp_bump once samples themselves absorb the true latency
+        fp_bump = max(0.0, round(fp_bump - 0.15, 2))
+
+    entry["samples"] = samples
+    entry["autoCount"] = auto_count
+    entry["fpBump"] = fp_bump
+    entry["updatedAt"] = time.time()
+    stats[sig] = entry
+    save_stats(cfg, stats)
+    log_event(
+        cfg,
+        f"learn sig={sig} elapsed={elapsed:.2f}s auto={auto_count} fp_self_heal={watch_fired} fp_bump={fp_bump:.2f}s",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Process, Banner & Audio Dispatch
+# ---------------------------------------------------------------------------
 
 
 def run_process(
@@ -512,6 +885,11 @@ def notify(
     return play_sound(cfg, kind, blocking=blocking)
 
 
+# ---------------------------------------------------------------------------
+# Pending Watcher Lifecycle
+# ---------------------------------------------------------------------------
+
+
 def marker_path_for(cfg: Config, payload: dict) -> Path:
     conv = str(payload.get("conversationId") or "default")
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
@@ -547,7 +925,16 @@ def clear_conversation_markers(cfg: Config, conversation_id: str) -> None:
         pass
 
 
-def spawn_pending_watcher(cfg: Config, payload: dict, message: str, tool_name: str) -> None:
+def spawn_pending_watcher(
+    cfg: Config,
+    payload: dict,
+    message: str,
+    tool_name: str,
+    delay: float,
+    sig: str,
+    reason: str,
+    wait_cap: float,
+) -> None:
     try:
         cfg.pending_dir.mkdir(parents=True, exist_ok=True)
         marker = marker_path_for(cfg, payload)
@@ -557,6 +944,10 @@ def spawn_pending_watcher(cfg: Config, payload: dict, message: str, tool_name: s
                 {
                     "token": token,
                     "tool": tool_name,
+                    "sig": sig,
+                    "waitCap": wait_cap,
+                    "delay": delay,
+                    "fired": False,
                     "message": message,
                     "createdAt": time.time(),
                 },
@@ -573,7 +964,7 @@ def spawn_pending_watcher(cfg: Config, payload: dict, message: str, tool_name: s
             "--token",
             token,
             "--pending-delay",
-            f"{cfg.pending_delay:g}",
+            f"{delay:g}",
             "--volume",
             f"{cfg.volume:g}",
             "--debounce",
@@ -584,20 +975,26 @@ def spawn_pending_watcher(cfg: Config, payload: dict, message: str, tool_name: s
             str(cfg.state_file),
             "--pending-dir",
             str(cfg.pending_dir),
+            "--stats-file",
+            str(cfg.stats_file),
             "--message",
             message,
         ]
         if cfg.sounds.get("decision"):
             cmd.extend(["--decision-sound", cfg.sounds["decision"]])
         run_process(cmd, blocking=False)
-        log_event(cfg, f"watch armed tool={tool_name} delay={cfg.pending_delay:g}s msg={message[:40]}")
+        log_event(
+            cfg,
+            f"watch armed tool={tool_name} sig={sig} delay={delay:g}s reason={reason} msg={message[:40]}",
+        )
     except Exception as exc:
         log_event(cfg, f"watch_arm_error tool={tool_name} exc={exc}")
 
 
 def handle_watch(cfg: Config, marker_path: str, expected_token: str, message: str) -> None:
-    if cfg.pending_delay > 0:
-        time.sleep(cfg.pending_delay)
+    delay = cfg.pending_delay if cfg.pending_delay is not None else 2.5
+    if delay > 0:
+        time.sleep(delay)
     marker = Path(marker_path)
     if not marker.is_file():
         log_event(cfg, f"watch canceled marker={marker.name}")
@@ -607,13 +1004,17 @@ def handle_watch(cfg: Config, marker_path: str, expected_token: str, message: st
         if expected_token and data.get("token") != expected_token:
             log_event(cfg, f"watch token_mismatch marker={marker.name}")
             return
+        if data.get("fired") is True:
+            return
+        # Mark as fired rather than deleting immediately so PostToolUse can still
+        # measure elapsed time and self-heal if this was a slow auto-approved command.
+        data["fired"] = True
+        tmp = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, marker)
     except Exception:
         return
-    try:
-        marker.unlink()
-    except OSError:
-        pass
-    log_event(cfg, f"watch fired marker={marker.name} msg={message[:40]}")
+    log_event(cfg, f"watch fired marker={marker.name} sig={data.get('sig', '')} msg={message[:40]}")
     notify(cfg, "decision", message=message)
 
 
@@ -699,11 +1100,12 @@ def handle_decision(cfg: Config, payload: dict) -> None:
         notify(cfg, "decision", message=custom_msg)
         return
 
-    # 2. Smart pending-approval watch for tools that may trigger permission dialogs
+    # 2. Adaptive heuristic pending-approval watch
     is_watchable = name in {"run_command", "write_file", "edit_file", "call_mcp_tool"} or name.startswith("mcp_")
-    if is_watchable and cfg.pending_delay > 0:
+    if is_watchable and (cfg.pending_delay is None or cfg.pending_delay > 0):
+        delay, sig, reason, wait_cap = compute_adaptive_delay(cfg, name, args)
         preview = build_pending_preview(name, args)
-        spawn_pending_watcher(cfg, payload, preview, name)
+        spawn_pending_watcher(cfg, payload, preview, name, delay, sig, reason, wait_cap)
         return
 
     log_event(cfg, f"decision ignore tool={name}")
@@ -711,14 +1113,32 @@ def handle_decision(cfg: Config, payload: dict) -> None:
 
 def handle_post_tool(cfg: Config, payload: dict) -> None:
     marker = marker_path_for(cfg, payload)
-    if marker.is_file():
-        try:
-            marker.unlink()
-            tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-            name = str(tool_call.get("name") or "")
-            log_event(cfg, f"post_tool cleared tool={name} marker={marker.name}")
-        except OSError:
-            pass
+    if not marker.is_file():
+        return
+    data = {}
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    name = str(tool_call.get("name") or data.get("tool") or "")
+    created_at = data.get("createdAt")
+    sig = str(data.get("sig") or "")
+    wait_cap = float(data.get("waitCap") or 9.0)
+    watch_fired = bool(data.get("fired", False))
+    elapsed = (time.time() - float(created_at)) if isinstance(created_at, (int, float)) else -1.0
+
+    log_event(
+        cfg,
+        f"post_tool cleared tool={name} sig={sig} elapsed={elapsed:.2f}s fired={watch_fired}",
+    )
+    if sig and elapsed >= 0:
+        record_completion_learning(cfg, sig, elapsed, wait_cap, watch_fired)
 
 
 def handle_stop(cfg: Config, payload: dict) -> None:
@@ -750,6 +1170,18 @@ def handle_stop(cfg: Config, payload: dict) -> None:
     notify(cfg, "stop", message=msg)
 
 
+def parse_pending_delay(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    val = raw.strip().lower()
+    if not val or val in {"auto", "adaptive", "heuristic"}:
+        return None
+    try:
+        return max(0.0, float(val))
+    except ValueError:
+        return None
+
+
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument(
@@ -760,7 +1192,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     )
     parser.add_argument("--volume", type=float, default=None)
     parser.add_argument("--debounce", type=float, default=None)
-    parser.add_argument("--pending-delay", type=float, default=None)
+    parser.add_argument("--pending-delay", default=None)
     parser.add_argument("--decision-sound", default=None)
     parser.add_argument("--stop-sound", default=None)
     parser.add_argument("--error-sound", default=None)
@@ -768,6 +1200,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     parser.add_argument("--log-file", default=None)
     parser.add_argument("--state-file", default=None)
     parser.add_argument("--pending-dir", default=None)
+    parser.add_argument("--stats-file", default=None)
     # Internal watch flags
     parser.add_argument("--marker", default="")
     parser.add_argument("--token", default="")
@@ -783,10 +1216,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
         default_debounce = float(os.environ.get("AGY_NOTIFY_DEBOUNCE", "1.5"))
     except ValueError:
         default_debounce = 1.5
-    try:
-        default_pending_delay = float(os.environ.get("AGY_NOTIFY_PENDING_DELAY", "2.0"))
-    except ValueError:
-        default_pending_delay = 2.0
+
+    raw_delay = ns.pending_delay if ns.pending_delay is not None else os.environ.get("AGY_NOTIFY_PENDING_DELAY", "auto")
+    pending_delay = parse_pending_delay(raw_delay)
 
     tmp_dir = default_temp_dir()
     log_path = Path(ns.log_file or os.environ.get("AGY_NOTIFY_LOG") or (tmp_dir / "agy_notify_hook.log"))
@@ -795,6 +1227,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     )
     pending_dir = Path(
         ns.pending_dir or os.environ.get("AGY_NOTIFY_PENDING_DIR") or (tmp_dir / "agy_notify_pending")
+    )
+    stats_path = Path(
+        ns.stats_file or os.environ.get("AGY_NOTIFY_STATS") or (tmp_dir / "agy_notify_stats.json")
     )
 
     sounds = {
@@ -812,13 +1247,14 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     cfg = Config(
         volume=max(0.1, ns.volume if ns.volume is not None else default_vol),
         debounce=max(0.0, ns.debounce if ns.debounce is not None else default_debounce),
-        pending_delay=max(0.0, ns.pending_delay if ns.pending_delay is not None else default_pending_delay),
+        pending_delay=pending_delay,
         sounds=sounds,
         include_bypass_sandbox=ns.include_bypass_sandbox
         or env_bool("AGY_NOTIFY_INCLUDE_BYPASS_SANDBOX", False),
         log_file=log_path,
         state_file=state_path,
         pending_dir=pending_dir,
+        stats_file=stats_path,
     )
     return ns, cfg
 

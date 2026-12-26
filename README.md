@@ -123,7 +123,7 @@ Antigravity 已经开着的旧对话窗口可能会继续沿用旧的 `hooks.jso
 # 例 1：把音量调大到 4.0 倍，或者调小到 2.0 倍
 python3 scripts/install.py --volume 4.0
 
-# 例 2：觉得慢命令偶尔误响，把延迟审批检测从 2 秒拉长到 4 秒
+# 例 2：不想用默认的自适应算法，想手动固定成 4 秒
 python3 scripts/install.py --pending-delay 4.0
 
 # 例 3：希望命令审批一律不响（绝对零误报，只响选择题/计划/完成/报错）
@@ -148,16 +148,31 @@ Antigravity 目前支持 6 个生命周期 Hook 事件（`SessionStart`、`PreTo
 | 场景 / Scenario | 触发条件 / Trigger | 延迟 / Timing | 默认声音 / Default Sound | 弹窗正文预览 / Preview |
 | :--- | :--- | :--- | :--- | :--- |
 | **AI 出选择题 / 审计划 / 特殊权限** | `ask_question` / `ask_user_question` / `ask_custom_permission` / `RequestFeedback: true` | **0 秒立刻响** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | 问题内容 / 权限内容 / 计划摘要 |
-| **命令 / 文件 / MCP 权限审批框** | `run_command`（无论沙箱内还是 `BypassSandbox`）、`write_file` / `edit_file`、`call_mcp_tool` / `mcp_*` 卡住未完成 | **卡住满 2 秒响**（可调） | 同上 | 具体命令摘要 / 目标文件名 / 工具名 |
+| **命令 / 文件 / MCP 权限审批框** | `run_command`（无论沙箱内还是 `BypassSandbox`）、`write_file` / `edit_file`、`call_mcp_tool` / `mcp_*` 卡住未完成 | **自适应启发式（`auto`）**<br>高危/首次 2.2～2.5s；已放行慢命令自动学习延后，上限贴合 `WaitMsBeforeAsync` | 同上 | 具体命令摘要 / 目标文件名 / 工具名 |
 | **整轮任务完成** | `Stop` 正常结束且 `fullyIdle != false` | **立刻响** | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | 自动截取 `transcriptPath` 最新一条回复正文 |
 | **报错 / 超限中断** | `Stop` 为 `ERROR` / `MAX_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` 等 | **立刻响** | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | 具体报错信息预览 |
-| **静音不打扰** | 2 秒内自动跑完的日常快命令与文件读写、手动点停 (`USER_CANCELED`)、等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
+| **静音不打扰** | 正常自动跑完的命令与文件读写（含已学会耗时的 `gh api` 等慢网络命令）、手动点停 (`USER_CANCELED`)、等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
+
+### 自适应启发式引擎是怎么减少误报的？（默认 `--pending-delay auto`）
+
+固定死等 2 秒会误报慢网络命令（如 `gh api`、读大 PDF 的 Python 脚本），固定等太久又嫌审批响应慢。本工具内置了轻量自适应学习器（数据存在 `/tmp/agy_notify_stats.json`，越用越准）：
+
+1. **风险分级先验**：
+   * 沙箱外命令（`BypassSandbox`）或首次见到的高风险命令/外部脚本 → **2.2～2.5 秒**快提醒；
+   * 常规写/改文件 → **2.0 秒**（平时 < 0.5 秒完成，遇到受保护文件立刻提醒）；
+   * 只读安全命令（`ls`、`grep`、`git status` 等）→ **4.0 秒**。
+2. **按命令签名在线学习（P85 + 误报自愈）**：
+   * 每次自动放行的命令在 `PostToolUse` 结束时，脚本记录真实耗时（按 `gh api`、`git commit`、`python3:script` 等签名分组，且区分沙箱内/沙箱外）；
+   * 下次同一类命令自动套用 `P85 × 1.45 + 1.2s`，如果刚才误报完它马上就自己跑完了，还会**自动调高该命令阈值实现自愈**；
+   * 真正的人工审批长等待会被自动剔除，**绝不污染学习数据**。
+3. **`WaitMsBeforeAsync` 上界保护**：
+   * Antigravity 对自动放行的慢命令会在 `WaitMsBeforeAsync` 到达时自动转后台并触发 `PostToolUse`，因此学习上限自动贴合 `WaitMsBeforeAsync + 1.5s`，而真正卡在权限弹窗的命令永远不会转后台，必定会响！
 
 ### 三种模式对比 / Modes
 
 | 模式 / Mode | 行为 / Behavior | 适合谁 |
 | :--- | :--- | :--- |
-| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 卡住超过 `--pending-delay`（默认 2 秒）才响；2 秒内跑完的快命令静音 | 既不想漏掉「允许 / 拒绝」审批框，又不想被日常快命令吵到 |
+| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 启用**自适应启发式引擎**（`auto`），高危快响、常用慢命令越用越安静 | 既不想漏掉「允许 / 拒绝」审批框，又不想被慢网络/脚本命令反复误报 |
 | **`strict`** | 彻底不监听 `run_command`，只在选择题 / 计划审阅 / 自定义权限 / 完成 / 报错时响 | 追求绝对零误报，不需要命令审批提醒 |
 | **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
 
@@ -174,7 +189,7 @@ Antigravity 目前支持 6 个生命周期 Hook 事件（`SessionStart`、`PreTo
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
 | `--mode` | — | `smart` | `smart` / `strict` / `aggressive` |
-| `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `2.0` | 命令/工具卡住几秒后触发审批提醒（`0` 表示关闭） |
+| `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `auto` | `auto`（自适应启发式），或填固定秒数如 `3.0`（`0` 表示关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数（防连环爆响） |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |

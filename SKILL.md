@@ -21,7 +21,7 @@ Configure zero-dependency desktop notification sounds and native notification ba
 | Event | Condition | Timing | Default Sound | Banner Preview |
 | :--- | :--- | :--- | :--- | :--- |
 | **Immediate decision** | `ask_question`, `ask_user_question`, `ask_custom_permission`, or `write_file` / `edit_file` with `ArtifactMetadata.RequestFeedback == true` | **0s (immediate)** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | Question text, permission grant, or plan summary |
-| **Permission approval box** | `run_command` (sandboxed or `BypassSandbox`), `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` that has NOT finished (`PostToolUse`) or stopped (`Stop`) after `--pending-delay` (default **2.0s**) | **2.0s delayed watch** | Same decision sound | Command summary, target filename, or MCP tool name |
+| **Permission approval box** | `run_command` (sandboxed or `BypassSandbox`), `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` that has NOT finished (`PostToolUse`) or stopped (`Stop`) after `--pending-delay` (default **`auto` adaptive heuristic**) | **Adaptive (`2.0s–11.5s`)** | Same decision sound | Command summary, target filename, or MCP tool name |
 | **Task completed** | `Stop` with normal completion and `fullyIdle != false` | Immediate | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | Latest `PLANNER_RESPONSE` content from `transcriptPath` (falls back to `lastUserInput`) |
 | **Error / limit stop** | `Stop` with `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, or non-empty `error` | Immediate | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | Error message or latest reply preview |
 | **Silent (no alert)** | Fast auto-approved commands/edits finishing before `--pending-delay`, `USER_CANCELED`, and `fullyIdle == false` (waiting on subagents/background tasks) | None | None | None |
@@ -30,10 +30,14 @@ Configure zero-dependency desktop notification sounds and native notification ba
 
 Antigravity exposes six hook events (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) and **no dedicated `PermissionRequest` event**. A `PreToolUse` hook fires before Antigravity decides whether to auto-approve or show a permission dialog (for both sandboxed commands like `gh` and unsandboxed `BypassSandbox` commands).
 
-`smart` mode solves this cleanly:
-1. `PreToolUse` writes a per-`toolCall.id` marker file and spawns a detached background watcher (`notify_hook.py watch`) sleeping `--pending-delay` seconds (default `2.0`).
-2. `PostToolUse` deletes that marker immediately when the tool finishes (and `Stop` deletes all markers for that conversation).
-3. If the command was auto-approved and finishes within 2 seconds, the watcher sees no marker and exits silently. If Antigravity blocked on a permission box waiting for the user, the marker is still present after 2 seconds and the watcher fires the sound + banner preview.
+`smart` mode solves this cleanly with an **adaptive heuristic engine (`--pending-delay auto`)**:
+1. `PreToolUse` extracts a normalized tool/command signature (separating sandboxed vs. `BypassSandbox` calls, e.g., `cmd:gh:api` vs. `unsandboxed:cmd:python3:script`) and computes a tailored delay:
+   - **High-risk unseen commands** (`BypassSandbox`, unseen risky CLIs/external scripts/complex shell): fast **`2.2s–2.5s`** so real permission dialogs alert quickly.
+   - **Ordinary file tools** (`write_file`/`edit_file`): **`2.0s`** (fast writes finish in `< 0.5s`, protected writes alert promptly).
+   - **Read-only safe commands** (`ls`, `grep`, `git status`, etc.): **`4.0s`**.
+   - **Online per-signature learning** (`agy_notify_stats.json`): `PostToolUse` records actual auto-completed durations (`<= WaitMsBeforeAsync + 1.5s`) and computes `P85 * 1.45 + 1.2s` capped at `min(WaitMsBeforeAsync / 1000 + 1.5, 11.5)`. If a watch fired falsely before a command auto-finished inside `WaitMsBeforeAsync`, it self-heals by bumping that signature's threshold; long human waits (`> cap + 1s`) are excluded so they never contaminate normal latency samples.
+2. `PostToolUse` deletes the pending marker immediately on completion (and `Stop` clears all markers for that conversation).
+3. Users can still pass a fixed numeric delay (e.g., `--pending-delay 3.0`) if they prefer constant timing over `auto`.
 
 Available modes in [scripts/install.py](./scripts/install.py):
 - **`smart` (default)**: Recommended balance — catches all permission boxes (even sandboxed commands) while keeping fast auto-approved commands silent. Trade-off: an auto-approved command that genuinely runs longer than `--pending-delay` without backgrounding will alert once.
@@ -56,11 +60,11 @@ Available modes in [scripts/install.py](./scripts/install.py):
 ### 1. Install or Update
 
 ```bash
-# Recommended smart mode (2.0s pending approval watch + 3.0x volume)
+# Recommended smart mode (adaptive heuristic delay + 3.0x volume)
 python3 ./scripts/install.py
 
-# Adjust pending approval delay (e.g., 4.0 seconds) or volume
-python3 ./scripts/install.py --pending-delay 4.0 --volume 2.5
+# Or pin a fixed pending approval delay (e.g., 3.5 seconds) or custom volume
+python3 ./scripts/install.py --pending-delay 3.5 --volume 2.5
 
 # Strict mode (never alert on run_command)
 python3 ./scripts/install.py --mode strict
