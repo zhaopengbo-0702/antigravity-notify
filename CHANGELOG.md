@@ -5,20 +5,15 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.1] - 2026-12-26
+## [2.0.0] - 2026-12-26
 
-### Added
-- **Anonymized empirical cold-start baselines (`DEFAULT_EMPIRICAL_PRIORS`)**: Pre-calibrated generic tool/CLI latency priors from real Antigravity measurements (zero personal paths or private data), covering file tools (`2.5s`), local shell/git (`3.0s`), sandboxed scripts (`4.5s`), network CLIs like `gh api` / `git push` / `curl` (`5.5s–6.0s`), MCP tools (`4.0s`), and unsandboxed scripts (`2.5s`).
-- **Empirical Bayes shrinkage blending (`PRIOR_WEIGHT = 2.0`)**: Smoothly blends the built-in cold-start baseline with each machine's own observed latencies as sample count `n` grows, eliminating first-run false-alarm bursts while still personalizing rapidly to local hardware and network speed.
-
-## [1.3.0] - 2026-12-26
-
-### Added
-- **Adaptive heuristic pending-approval engine (`--pending-delay auto`, now default)**:
-  - **Static risk tiering**: Unseen `BypassSandbox` commands (`2.2s`), unseen risky CLIs/external scripts/complex shell commands (`2.5s`), ordinary file tools (`2.0s`), MCP tools (`3.5s`), and safe read-only commands (`4.0s`).
-  - **Per-signature online latency learning** (`agy_notify_stats.json`): Tracks normalized tool/command signatures (e.g., `cmd:gh:api`, `unsandboxed:cmd:python3:script`) and adapts thresholds using `P85 * 1.45 + 1.2s`.
-  - **False-positive self-healing**: When a watch fires shortly before an auto-approved command completes inside `WaitMsBeforeAsync + 1.5s`, the learner automatically bumps that signature's threshold so repeat runs (like `gh api` or PDF parsers) stop false-alarming.
-  - **Human-wait contamination guard**: Long waits exceeding `WaitMsBeforeAsync + 2.5s` are ignored during sampling (and gently decay stale false-positive bumps) so genuine manual approval pauses never slow down future alerts.
+### Major Highlights (v2)
+- **Adaptive Empirical Bayes approval delay engine (`--pending-delay auto`, now default)**:
+  - **Anonymized empirical cold-start baselines (`DEFAULT_EMPIRICAL_PRIORS`)**: Pre-calibrated generic tool/CLI latency priors from real Antigravity measurements (zero personal paths or private data), covering file tools (`2.5s`), local shell/git (`3.0s`), read-only commands (`3.5s`), sandboxed scripts (`4.5s`), MCP tools (`4.0s`), network CLIs like `gh api` / `git push` / `curl` (`5.5s–6.0s`), and unsandboxed `BypassSandbox` scripts (`2.2s–2.5s`).
+  - **Empirical Bayes online shrinkage blending (`PRIOR_WEIGHT = 2.0`)**: Smoothly blends the cold-start prior with each machine's rolling `P85` execution latency (`agy_notify_stats.json`, up to 12 recent samples per normalized signature).
+  - **False-positive self-healing**: When a watch fires shortly before an auto-approved command completes inside `WaitMsBeforeAsync + 1.5s`, the learner automatically bumps that signature's threshold so repeat slow commands stop false-alarming.
+  - **Human-wait contamination guard**: Long waits exceeding `WaitMsBeforeAsync + 2.5s` are excluded from latency samples (and gently decay stale false-positive bumps) so genuine manual approval pauses never degrade future responsiveness.
+- **Documentation & GitHub Math**: Added full Empirical Bayes mathematical formulation, update laws, and Mermaid flowchart to `README.md` (using GitHub-native `math` fenced blocks, backtick inline math, and `\mathrm`), balanced alongside the complete 6-step beginner tutorial.
 - Kept full backward compatibility: passing a numeric `--pending-delay` (e.g., `3.0`) pins a fixed delay, and `0` disables pending watch.
 
 ## [1.2.1] - 2026-12-26
