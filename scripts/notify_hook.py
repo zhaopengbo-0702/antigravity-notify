@@ -57,7 +57,29 @@ TRANSCRIPT_TAIL_BYTES = 64 * 1024
 ORPHAN_MARKER_AGE_SECONDS = 600.0
 MAX_TRACKED_SIGNATURES = 200
 MAX_SAMPLES_PER_SIG = 12
+MAX_TRACKED_CONVS = 100
+CONV_TTL_SECONDS = 7 * 24 * 3600.0
 PRIOR_WEIGHT = 2.0  # Empirical Bayes pseudo-sample weight for cold-start priors
+
+# Per-conversation 3-state HMM mode inference constants (Turbo / Auto / Review)
+HMM_STATES = ("turbo", "auto", "review")
+HMM_INIT_PRIOR = {"turbo": 0.45, "auto": 0.40, "review": 0.15}
+HMM_DRIFT = 0.05  # Per-step state-switch transition drift allowing mid-chat mode changes
+HMM_TURBO_THRESHOLD = 0.78
+HMM_REVIEW_THRESHOLD = 0.55
+HMM_LIKELIHOODS: dict[str, dict[str, float]] = {
+    # Risky or BypassSandbox command auto-completed inside wait_cap (strong Turbo signal)
+    "auto_bypass": {"turbo": 0.96, "auto": 0.18, "review": 0.04},
+    "auto_risky": {"turbo": 0.95, "auto": 0.38, "review": 0.08},
+    # Ordinary sandboxed command auto-completed inside wait_cap
+    "auto_cmd": {"turbo": 0.95, "auto": 0.65, "review": 0.25},
+    # Ordinary file edit/write auto-completed quickly
+    "auto_file": {"turbo": 0.95, "auto": 0.85, "review": 0.50},
+    # MCP tool auto-completed inside wait_cap
+    "auto_mcp": {"turbo": 0.94, "auto": 0.65, "review": 0.25},
+    # Real human approval pause observed (elapsed > wait_cap + 1.0s)
+    "human_wait": {"turbo": 0.02, "auto": 0.45, "review": 0.85},
+}
 
 # Anonymized empirical cold-start baselines (prior_p85_sec, initial_delay_sec)
 # measured from real Antigravity tool executions on macOS (zero personal data).
@@ -334,6 +356,7 @@ class Config:
     state_file: Path
     pending_dir: Path
     stats_file: Path
+    conv_modes_file: Path
 
 
 def log_event(cfg: Config, message: str) -> None:
@@ -723,6 +746,151 @@ def record_completion_learning(
 
 
 # ---------------------------------------------------------------------------
+# Per-Conversation 3-State HMM Mode Inference (Turbo / Auto / Review)
+# ---------------------------------------------------------------------------
+
+
+def load_conv_modes(cfg: Config) -> dict[str, dict]:
+    try:
+        if cfg.conv_modes_file.is_file():
+            data = json.loads(cfg.conv_modes_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_conv_modes(cfg: Config, store: dict[str, dict]) -> None:
+    try:
+        now = time.time()
+        fresh = {
+            k: v
+            for k, v in store.items()
+            if isinstance(v, dict) and now - float(v.get("updatedAt", now)) <= CONV_TTL_SECONDS
+        }
+        if len(fresh) > MAX_TRACKED_CONVS:
+            ordered = sorted(
+                fresh.items(),
+                key=lambda kv: float(kv[1].get("updatedAt", 0.0)),
+                reverse=True,
+            )[:MAX_TRACKED_CONVS]
+            fresh = dict(ordered)
+        cfg.conv_modes_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg.conv_modes_file.with_name(f"{cfg.conv_modes_file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(fresh, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cfg.conv_modes_file)
+    except Exception:
+        pass
+
+
+def get_conv_posterior(cfg: Config, conv_id: str) -> tuple[dict[str, float], str]:
+    """Return (posterior_probs, inferred_mode) for a conversationId."""
+    store = load_conv_modes(cfg)
+    entry = store.get(conv_id) if isinstance(store.get(conv_id), dict) else {}
+    raw_probs = entry.get("probs") if isinstance(entry.get("probs"), dict) else {}
+    probs = {s: float(raw_probs.get(s, HMM_INIT_PRIOR[s])) for s in HMM_STATES}
+    total = sum(max(0.0, v) for v in probs.values())
+    if total <= 0:
+        probs = dict(HMM_INIT_PRIOR)
+    else:
+        probs = {s: max(0.0, v) / total for s, v in probs.items()}
+
+    if probs["turbo"] >= HMM_TURBO_THRESHOLD:
+        inferred = "turbo"
+    elif probs["review"] >= HMM_REVIEW_THRESHOLD:
+        inferred = "review"
+    else:
+        inferred = "auto"
+    return probs, inferred
+
+
+def update_conv_hmm(cfg: Config, conv_id: str, event_type: str) -> tuple[dict[str, float], str]:
+    """Run one 3-state HMM predict + Bayes update step for conversationId."""
+    if not conv_id or event_type not in HMM_LIKELIHOODS:
+        return get_conv_posterior(cfg, conv_id)
+
+    store = load_conv_modes(cfg)
+    prev_probs, _ = get_conv_posterior(cfg, conv_id)
+    # 1. Predict step with small transition drift toward prior (handles mid-chat preset switches)
+    pred = {
+        s: (1.0 - HMM_DRIFT) * prev_probs[s] + HMM_DRIFT * HMM_INIT_PRIOR[s]
+        for s in HMM_STATES
+    }
+    # 2. Bayes update with event likelihood
+    like = HMM_LIKELIHOODS[event_type]
+    unnorm = {s: max(1e-6, pred[s] * like[s]) for s in HMM_STATES}
+    norm = sum(unnorm.values())
+    post = {s: round(unnorm[s] / norm, 4) for s in HMM_STATES}
+
+    if post["turbo"] >= HMM_TURBO_THRESHOLD:
+        inferred = "turbo"
+    elif post["review"] >= HMM_REVIEW_THRESHOLD:
+        inferred = "review"
+    else:
+        inferred = "auto"
+
+    entry = store.get(conv_id) if isinstance(store.get(conv_id), dict) else {}
+    entry["probs"] = post
+    entry["inferred"] = inferred
+    entry["observations"] = int(entry.get("observations", 0)) + 1
+    entry["updatedAt"] = time.time()
+    store[conv_id] = entry
+    save_conv_modes(cfg, store)
+
+    log_event(
+        cfg,
+        f"conv_hmm conv={short_hash(conv_id)} event={event_type} mode={inferred} "
+        f"p_turbo={post['turbo']:.2f} p_auto={post['auto']:.2f} p_review={post['review']:.2f}",
+    )
+    return post, inferred
+
+
+def classify_hmm_auto_event(tool_name: str, sig: str, feat: dict[str, bool]) -> str:
+    if tool_name in {"write_file", "edit_file"}:
+        return "auto_file"
+    if tool_name == "call_mcp_tool" or tool_name.startswith("mcp_"):
+        return "auto_mcp"
+    if feat.get("bypass_sandbox") or sig.startswith("unsandboxed:"):
+        return "auto_bypass"
+    if feat.get("risky_bin") or feat.get("external_script") or feat.get("complex_shell"):
+        return "auto_risky"
+    return "auto_cmd"
+
+
+def write_passive_marker(
+    cfg: Config,
+    payload: dict,
+    tool_name: str,
+    sig: str,
+    wait_cap: float,
+    auto_event: str,
+) -> None:
+    """Write a silent timestamp marker (no watcher process) so PostToolUse can still detect mode switches."""
+    try:
+        cfg.pending_dir.mkdir(parents=True, exist_ok=True)
+        marker = marker_path_for(cfg, payload)
+        marker.write_text(
+            json.dumps(
+                {
+                    "token": f"{time.time():.6f}_{os.getpid()}",
+                    "tool": tool_name,
+                    "sig": sig,
+                    "waitCap": wait_cap,
+                    "autoEvent": auto_event,
+                    "passive": True,
+                    "fired": False,
+                    "createdAt": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Process, Banner & Audio Dispatch
 # ---------------------------------------------------------------------------
 
@@ -998,6 +1166,7 @@ def spawn_pending_watcher(
     sig: str,
     reason: str,
     wait_cap: float,
+    auto_event: str = "auto_cmd",
 ) -> None:
     try:
         cfg.pending_dir.mkdir(parents=True, exist_ok=True)
@@ -1010,7 +1179,9 @@ def spawn_pending_watcher(
                     "tool": tool_name,
                     "sig": sig,
                     "waitCap": wait_cap,
+                    "autoEvent": auto_event,
                     "delay": delay,
+                    "passive": False,
                     "fired": False,
                     "message": message,
                     "createdAt": time.time(),
@@ -1041,6 +1212,8 @@ def spawn_pending_watcher(
             str(cfg.pending_dir),
             "--stats-file",
             str(cfg.stats_file),
+            "--conv-modes-file",
+            str(cfg.conv_modes_file),
             "--message",
             message,
         ]
@@ -1120,35 +1293,36 @@ def detect_saved_preset() -> str:
             data = json.loads(preset_file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = str(data.get("preset") or "").strip().lower()
-                if val in {"turbo", "auto", "review"}:
+                if val in {"dynamic", "turbo", "auto", "review"}:
                     return val
     except Exception:
         pass
     return ""
 
 
-def detect_runtime_preset(payload: dict) -> str:
-    """Detect Antigravity permission preset from hook payload, env, or sibling preset.json."""
-    candidates = [
-        payload.get("permissionPreset"),
-        payload.get("permissionMode"),
-        payload.get("executionMode"),
-        payload.get("approvalMode"),
-        os.environ.get("AGY_PERMISSION_PRESET"),
-        os.environ.get("ANTIGRAVITY_PERMISSION_PRESET"),
-        detect_saved_preset(),
-    ]
-    for raw in candidates:
+def detect_runtime_preset(payload: dict) -> tuple[str, str]:
+    """Return (preset, source) where source is 'payload', 'env', 'saved', or 'none'."""
+    for src, raw in (
+        ("payload", payload.get("permissionPreset")),
+        ("payload", payload.get("permissionMode")),
+        ("payload", payload.get("executionMode")),
+        ("payload", payload.get("approvalMode")),
+        ("env", os.environ.get("AGY_PERMISSION_PRESET")),
+        ("env", os.environ.get("ANTIGRAVITY_PERMISSION_PRESET")),
+        ("saved", detect_saved_preset()),
+    ):
         if not raw:
             continue
         val = str(raw).strip().lower()
+        if any(k in val for k in ("dynamic", "adaptive_preset", "per_conv", "自适应")):
+            return "dynamic", src
         if any(k in val for k in ("turbo", "unrestricted", "dangerously", "bypass", "极速")):
-            return "turbo"
+            return "turbo", src
         if any(k in val for k in ("review", "ask", "strict_review", "请求审查")):
-            return "review"
+            return "review", src
         if any(k in val for k in ("auto", "supervised", "自动")):
-            return "auto"
-    return ""
+            return "auto", src
+    return "dynamic", "default"
 
 
 def handle_decision(cfg: Config, payload: dict) -> None:
@@ -1163,7 +1337,8 @@ def handle_decision(cfg: Config, payload: dict) -> None:
     if not isinstance(args, dict):
         args = {}
 
-    runtime_preset = detect_runtime_preset(payload)
+    conv_id = str(payload.get("conversationId") or "default")
+    preset, preset_src = detect_runtime_preset(payload)
 
     # 1. Immediate alerts for 100%-guaranteed user prompts (apply in ALL presets, including Turbo)
     if name in {"ask_question", "ask_user_question"}:
@@ -1198,24 +1373,53 @@ def handle_decision(cfg: Config, payload: dict) -> None:
             notify(cfg, "decision", message=custom_msg)
             return
 
-    # If runtime preset is Turbo (极速), commands and file writes run unrestricted without approval boxes.
-    if runtime_preset == "turbo":
-        log_event(cfg, f"decision ignore tool={name} reason=runtime_preset_turbo")
+    # Fixed explicit turbo preset (from payload, env, or saved preset.json)
+    if preset == "turbo":
+        log_event(cfg, f"decision ignore tool={name} reason=preset_turbo({preset_src})")
         return
 
-    if (cfg.include_bypass_sandbox or runtime_preset == "review") and name == "run_command" and args.get("BypassSandbox") is True:
+    # Per-conversation dynamic HMM preset resolution
+    effective_mode = preset
+    hmm_probs: dict[str, float] | None = None
+    if preset == "dynamic":
+        hmm_probs, effective_mode = get_conv_posterior(cfg, conv_id)
+
+    is_watchable = name in {"run_command", "write_file", "edit_file", "call_mcp_tool"} or name.startswith("mcp_")
+    if not is_watchable:
+        log_event(cfg, f"decision ignore tool={name}")
+        return
+
+    sig, feat = extract_tool_signature(name, args)
+    wait_cap = compute_wait_cap(name, args)
+    auto_event = classify_hmm_auto_event(name, sig, feat)
+
+    # Dynamic HMM inferred THIS conversation is in Turbo mode -> stay completely silent,
+    # while recording a passive marker so PostToolUse can immediately detect a mid-chat switch back.
+    if preset == "dynamic" and effective_mode == "turbo":
+        write_passive_marker(cfg, payload, name, sig, wait_cap, auto_event)
+        p_t = hmm_probs["turbo"] if hmm_probs else 1.0
+        log_event(
+            cfg,
+            f"decision silent_turbo conv={short_hash(conv_id)} tool={name} sig={sig} p_turbo={p_t:.2f}",
+        )
+        return
+
+    if (cfg.include_bypass_sandbox or effective_mode == "review") and name == "run_command" and args.get("BypassSandbox") is True:
         summary = clean_preview(str(args.get("toolSummary") or args.get("CommandLine") or ""), 68)
         custom_msg = f"命令审批：{summary}" if summary else "有沙箱外命令申请权限，等你点允许或拒绝"
-        log_event(cfg, "decision match run_command:BypassSandbox")
+        write_passive_marker(cfg, payload, name, sig, wait_cap, auto_event)
+        log_event(cfg, f"decision match run_command:BypassSandbox mode={effective_mode}")
         notify(cfg, "decision", message=custom_msg)
         return
 
-    # 2. Adaptive heuristic pending-approval watch (only active in Auto / Review modes)
-    is_watchable = name in {"run_command", "write_file", "edit_file", "call_mcp_tool"} or name.startswith("mcp_")
-    if is_watchable and (cfg.pending_delay is None or cfg.pending_delay > 0):
+    # 2. Adaptive heuristic pending-approval watch (active when conv mode is Auto or Review)
+    if cfg.pending_delay is None or cfg.pending_delay > 0:
         delay, sig, reason, wait_cap = compute_adaptive_delay(cfg, name, args)
+        if effective_mode == "review" and cfg.pending_delay is None:
+            delay = round(max(1.8, delay * 0.75), 2)
+            reason = f"conv_review({reason})"
         preview = build_pending_preview(name, args)
-        spawn_pending_watcher(cfg, payload, preview, name, delay, sig, reason, wait_cap)
+        spawn_pending_watcher(cfg, payload, preview, name, delay, sig, reason, wait_cap, auto_event)
         return
 
     log_event(cfg, f"decision ignore tool={name}")
@@ -1235,20 +1439,28 @@ def handle_post_tool(cfg: Config, payload: dict) -> None:
     except OSError:
         pass
 
+    conv_id = str(payload.get("conversationId") or "default")
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     name = str(tool_call.get("name") or data.get("tool") or "")
     created_at = data.get("createdAt")
     sig = str(data.get("sig") or "")
     wait_cap = float(data.get("waitCap") or 9.0)
+    auto_event = str(data.get("autoEvent") or "auto_cmd")
+    passive = bool(data.get("passive", False))
     watch_fired = bool(data.get("fired", False))
     elapsed = (time.time() - float(created_at)) if isinstance(created_at, (int, float)) else -1.0
 
     log_event(
         cfg,
-        f"post_tool cleared tool={name} sig={sig} elapsed={elapsed:.2f}s fired={watch_fired}",
+        f"post_tool cleared tool={name} sig={sig} elapsed={elapsed:.2f}s fired={watch_fired} passive={passive}",
     )
     if sig and elapsed >= 0:
         record_completion_learning(cfg, sig, elapsed, wait_cap, watch_fired)
+        # Update per-conversation HMM regime belief
+        preset, _ = detect_runtime_preset(payload)
+        if preset == "dynamic":
+            hmm_event = "human_wait" if elapsed > wait_cap + 1.0 else auto_event
+            update_conv_hmm(cfg, conv_id, hmm_event)
 
 
 def handle_stop(cfg: Config, payload: dict) -> None:
@@ -1311,6 +1523,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     parser.add_argument("--state-file", default=None)
     parser.add_argument("--pending-dir", default=None)
     parser.add_argument("--stats-file", default=None)
+    parser.add_argument("--conv-modes-file", default=None)
     # Internal watch flags
     parser.add_argument("--marker", default="")
     parser.add_argument("--token", default="")
@@ -1341,6 +1554,11 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     stats_path = Path(
         ns.stats_file or os.environ.get("AGY_NOTIFY_STATS") or (tmp_dir / "agy_notify_stats.json")
     )
+    conv_modes_path = Path(
+        ns.conv_modes_file
+        or os.environ.get("AGY_NOTIFY_CONV_MODES")
+        or (tmp_dir / "agy_notify_conv_modes.json")
+    )
 
     sounds = {
         "decision": ns.decision_sound
@@ -1365,6 +1583,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
         state_file=state_path,
         pending_dir=pending_dir,
         stats_file=stats_path,
+        conv_modes_file=conv_modes_path,
     )
     return ns, cfg
 

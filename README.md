@@ -1,24 +1,20 @@
-# antigravity-notify (v2.1)
+# antigravity-notify (v2.2)
 
-> **v2.1** — 权限模式精准对齐（默认推荐 **极速 Turbo 零误报**，同步支持 **自动 Auto 经验贝叶斯自适应** / **请求审查 Review**）· macOS / Windows / Linux 三端通用 · 点击通知直跳 Antigravity · 零第三方依赖
+> **v2.2** — 逐对话 3 态 HMM 自动适配（每个对话独立识别 **极速 Turbo / 自动 Auto / 请求审查 Review**）· 经验贝叶斯自适应延迟 · macOS 点击直跳 Antigravity · 三端零依赖
 
 跨平台（**macOS / Windows / Linux**）提示音 + 带真实消息预览的桌面弹窗 Skill（适用于 Google Antigravity 生命周期 Hooks，零第三方依赖）。
 
-A cross-platform Agent Skill and zero-dependency Python hook kit for Google Antigravity on **macOS, Windows, and Linux**—matched to your Antigravity permission preset (**Turbo** zero-noise default, **Auto** adaptive Empirical Bayes heuristic, or **Request Review**).
+A cross-platform Agent Skill and zero-dependency Python hook kit for Google Antigravity on **macOS, Windows, and Linux**—featuring a **per-conversation 3-state Hidden Markov Model (`--preset dynamic`)** that automatically customizes notifications for each chat's permission mode (**Turbo**, **Auto**, or **Request Review**) alongside Empirical Bayes latency learning.
 
 ---
 
 ## 核心亮点 / Key Highlights
 
-* **按 Antigravity 权限模式精准匹配（`--preset turbo | auto | review`）**：
-  * **极速（`Turbo`，最高档默认推荐）**：Antigravity 本身无限制自动放行所有命令，因此 Hook 彻底关闭命令/文件监控，**100% 零命令误报**，只在「AI 选择题 / 审计划 / 自定义权限 / 任务完成 / 报错」时提醒；
-  * **自动（`Auto`）**：启用 `PreToolUse` + `PostToolUse` + `Stop` 经验贝叶斯自适应学习引擎，精准抓出偶发审批弹窗并自动过滤慢网络/脚本命令；
-  * **请求审查（`Request Review`）**：沙箱外敏感操作 0 秒立刻响 + 其余工具走自适应延迟检测；
-  * 附带 `preset.json` 热切换机制（无需重启已打开的旧窗口即可立即生效）与运行时 `permissionPreset` 自动检测。
-* **内置脱敏实测基线（开箱即准）**：为 `Auto` / `Review` 模式预置脱敏冷启动先验，后续按本机耗时平滑学习，支持**误报自愈**且**自动排除人工长等待防止样本污染**。
+* **逐对话自动适配（`--preset dynamic` 默认推荐）**：每个对话（`conversationId`）维护独立的 3 态隐马尔可夫（HMM）后验分布——**对话 A 开极速自动静音、对话 B 开自动启用自适应提醒、对话 C 开请求审查自动提速，中途切模式也能 1～2 步自动跟上**；同时无缝兼容未来 Antigravity 原生 `permissionPreset` 字段与手动锁定 `--preset turbo | auto | review`。
+* **经验贝叶斯冷启动基线 + 误报自愈**：内置脱敏实测先验开箱即准，后续按本机耗时平滑学习，支持误报自愈且自动剔除人工长等待防止样本污染。
 * **真实正文预览**：完成通知自动从 `transcriptPath` 提取最新回复正文；审批/提问通知直接显示具体问题、命令摘要或计划名称。
 * **macOS 点击直跳 Antigravity**：自动编译不占 Dock 栏的 `AntigravityNotify.app`（自带 Antigravity 图标），点击右上角横幅直接激活 Antigravity，彻底告别误跳「脚本编辑器」。
-* **三端通用、零第三方依赖**：纯 Python 3 标准库实现，无损合并 `hooks.json` 并自动留备份。
+* **跨窗口热切换、三端零依赖**：纯 Python 3 标准库实现，通过 `preset.json` 实时生效，无损合并 `hooks.json` 并自动留备份。
 
 ---
 
@@ -42,11 +38,12 @@ A cross-platform Agent Skill and zero-dependency Python hook kit for Google Anti
 | **报错 / 超限中断** | `Stop` 为 `ERROR` / `MAX_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` 等 | **立刻响** | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | 具体报错信息预览 |
 | **静音不打扰** | **`turbo` 档下的所有命令与普通文件读写**；`auto` 档正常跑完的命令；手动点停 (`USER_CANCELED`)；等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
 
-| Antigravity 权限档位 | 安装参数 (`--preset`) | 等价旧参数 (`--mode`) | 行为 / Behavior | 适用人群 |
-| :--- | :--- | :--- | :--- | :--- |
-| **极速（`Turbo`，最高档）** | **`--preset turbo`（默认推荐）** | `--mode strict` | 彻底不监听 `run_command` / MCP 与普通文件读写，**100% 零命令误报** | 在 Antigravity 开启「极速」模式、追求绝对清爽零乱响的用户 |
-| **自动（`Auto`）** | `--preset auto` | `--mode smart` | 启用**经验贝叶斯自适应延迟引擎**（`auto`），高危快响、常用慢命令越用越安静 | 使用「自动」模式、偶尔会遇到命令审批框的用户 |
-| **请求审查（`Request Review`）** | `--preset review` | `--mode aggressive` | 沙箱外 `BypassSandbox` 命令 0 秒立刻响 + 其余工具走自适应延迟检测 | 使用「请求审查」模式、需要频繁手动审批命令的用户 |
+| 安装参数 (`--preset`) | 等价旧参数 (`--mode`) | 行为 / Behavior | 适用人群 |
+| :--- | :--- | :--- | :--- |
+| **`--preset dynamic`（默认推荐）** | — | **逐对话 3 态 HMM 自动识别**：每个 `conversationId` 独立推断 `极速 / 自动 / 请求审查`，极速对话自动静音、自动/审查对话精准提醒，中途切模式自动跟上 | 同时开多个对话、不同对话切换不同权限档位的绝大多数用户 |
+| `--preset turbo` | `--mode strict` | 全局强制极速：彻底不监听 `run_command` / MCP 与普通文件读写，100% 零命令误报 | 所有对话固定只用「极速」模式的用户 |
+| `--preset auto` | `--mode smart` | 全局强制自动：所有对话始终启用经验贝叶斯自适应延迟引擎 | 所有对话固定使用「自动」模式的用户 |
+| `--preset review` | `--mode aggressive` | 全局强制请求审查：沙箱外命令 0 秒立刻响 + 其余工具走自适应延迟检测 | 所有对话固定使用「请求审查」模式的用户 |
 
 ---
 
@@ -133,6 +130,31 @@ b_{k+1}(s) = \begin{cases}
 
 > 实测效果：若首次慢网络 `gh api`（`8.9s`）在 `6s` 处误报一次，下一次 `gh api` 阈值会立刻自愈上调至上界 `9.5s` 附近实现零误报；而当你真的停在审批框 70 秒才点允许，系统自动记录 `skip_human_wait`，保持下一次审批依旧灵敏。
 
+### 5. 逐对话 3 态隐马尔可夫模式自动适配（Per-Conversation 3-State HMM Filter）
+
+Antigravity 当前版本的 Hook `stdin` 尚未直接传递当前对话的权限预设，但每个工具调用都带有唯一的 `conversationId`。在默认的 `--preset dynamic` 下，脚本为**每个对话 $`c`$ 独立维护一个 3 态隐马尔可夫滤波器**（持久化在 `/tmp/agy_notify_conv_modes.json`），隐状态空间为 $`\mathcal{M} = \{\mathrm{Turbo},\; \mathrm{Auto},\; \mathrm{Review}\}`$，初始先验为：
+
+```math
+\pi_0 = \big(0.45,\; 0.40,\; 0.15\big)
+```
+
+每次 `PostToolUse` 观察到事件 $`E_t`$（例如 `auto_bypass` 沙箱外命令自动完成、`auto_cmd` 普通命令自动完成、或 `human_wait` 真实人工等待 $`\Delta t > C(s) + 1.0`$）时，执行带状态切换漂移 $`\eta = 0.05`$ 的**预测 + 贝叶斯更新**：
+
+```math
+\pi_{t \mid t-1}(m) = (1 - \eta)\,\pi_{t-1}(m) + \eta\,\pi_0(m)
+```
+
+```math
+\pi_t(m) = \frac{P(E_t \mid m)\,\pi_{t \mid t-1}(m)}{\sum_{m' \in \mathcal{M}} P(E_t \mid m')\,\pi_{t \mid t-1}(m')}
+```
+
+按当前对话的后验概率决定该对话专属的通知策略（互不干扰）：
+
+* **推断为极速（$`\pi_t(\mathrm{Turbo}) \ge 0.78`$）**：不启动任何后台闹钟（**零误报静音**），仅写一个轻量被动时间戳 marker；若你中途把该对话切回「自动 / 请求审查」并出现一次 `human_wait`，后验立刻跌破阈值并自动恢复提醒。
+* **推断为请求审查（$`\pi_t(\mathrm{Review}) \ge 0.55`$）**：沙箱外 `BypassSandbox` 命令 **0 秒立刻响**，其余命令自适应阈值自动提速为 $`0.75\times`$。
+* **其余情况（`Auto`）**：执行完整的经验贝叶斯自适应延迟监控。
+* **未来原生字段优先**：一旦 Antigravity 后续版本在 Hook `stdin` 中直接下发 `permissionPreset` / `permissionMode`，立即跳过推断并按精确档位执行。
+
 ---
 
 ## 快速安装 / Quick Start
@@ -156,13 +178,14 @@ git clone https://github.com/zhaopengbo-0702/antigravity-notify.git `
 ### 方式二：一键命令行安装 Hook
 
 ```bash
-# macOS / Linux（默认 --preset turbo 极速零误报模式 + 3.0 倍音量）
+# macOS / Linux（默认 --preset dynamic 逐对话 HMM 自动适配 + 3.0 倍音量）
 python3 scripts/install.py
 python3 ~/.local/share/antigravity-notify/notify_hook.py test
 
-# 如果你使用的是 Antigravity「自动」或「请求审查」模式，显式指定对应档位：
-python3 scripts/install.py --preset auto
-python3 scripts/install.py --preset review
+# 如需全局强制锁定某一档位，可显式指定：
+python3 scripts/install.py --preset turbo   # 强制全局极速零误报
+python3 scripts/install.py --preset auto    # 强制全局自动自适应
+python3 scripts/install.py --preset review  # 强制全局请求审查
 ```
 
 ```powershell
@@ -229,7 +252,7 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
-| `--preset` | `AGY_PERMISSION_PRESET` | `turbo` | 对齐 Antigravity 权限档位：`turbo`（极速零误报）/ `auto`（自动自适应）/ `review`（请求审查） |
+| `--preset` | `AGY_PERMISSION_PRESET` | `dynamic` | `dynamic`（逐对话 HMM 自动识别）/ `turbo`（强制极速）/ `auto`（强制自动）/ `review`（强制审查） |
 | `--mode` | — | 兼容旧参数 | 等价映射：`strict`=`turbo`、`smart`=`auto`、`aggressive`=`review` |
 | `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `auto` | `auto`（自适应启发式），或填固定秒数如 `3.5`（`0` 关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |

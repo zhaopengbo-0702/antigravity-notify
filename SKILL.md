@@ -16,25 +16,26 @@ metadata:
 
 Configure zero-dependency desktop notification sounds and native notification banners with real message previews for Antigravity's `PreToolUse`, `PostToolUse`, and `Stop` lifecycle hooks across macOS, Windows, and Linux.
 
-## Permission-Preset-Aware Trigger Rules (Detect User Preset First!)
+## Permission-Preset-Aware Trigger Rules (`--preset dynamic` Default!)
 
-**Before installing or tuning hooks, ALWAYS check which Antigravity permission preset the user uses** (and recommend switching Antigravity's global default to **Turbo / 极速** if they want zero command false alarms):
+Every Antigravity conversation can have a different permission preset (`极速 Turbo` / `自动 Auto` / `请求审查 Request Review`). Antigravity's current Hook `stdin` payload exposes `conversationId` (not yet `permissionPreset`), so **`--preset dynamic` (default)** maintains an independent **3-state Hidden Markov Model (HMM)** per `conversationId` in `agy_notify_conv_modes.json`:
 
-| Antigravity Preset | `--preset` Flag | Legacy `--mode` | Behavior |
-| :--- | :--- | :--- | :--- |
-| **极速 (`Turbo`)** *(Recommended default)* | `--preset turbo` | `--mode strict` | **Zero command/file noise.** Commands run unrestricted in Turbo mode, so `run_command` / `MCP` / `PostToolUse` are not watched at all. Alerts ONLY on `ask_question`, `ask_custom_permission`, `RequestFeedback` plan review, task completion (`Stop`), and errors. |
-| **自动 (`Auto`)** | `--preset auto` | `--mode smart` | **Adaptive Empirical Bayes watcher.** Guaranteed prompts alert at `0s`; `run_command` / `write_file` / `edit_file` / MCP use `PreToolUse` + `PostToolUse` adaptive delay (`--pending-delay auto`) to catch occasional approval boxes while staying quiet on fast and learned commands. |
-| **请求审查 (`Request Review`)** | `--preset review` | `--mode aggressive` | **Immediate sandbox-bypass + adaptive watch.** `BypassSandbox` commands alert immediately (`0s`), while other watchable tools use the adaptive watcher. |
+| Preset Flag | Behavior |
+| :--- | :--- |
+| **`--preset dynamic`** *(Default recommended)* | **Automatic per-conversation adaptation.** Each `conversationId` independently infers whether that chat is `Turbo` (`P(Turbo) >= 0.78` -> zero command watches, passive marker only), `Auto` (Empirical Bayes adaptive delay), or `Review` (`P(Review) >= 0.55` -> 0s `BypassSandbox` + 0.75x faster watches), and automatically adapts if the user switches presets mid-chat. Also immediately honors exact `permissionPreset`/`permissionMode` if Antigravity adds it to Hook `stdin`. |
+| **`--preset turbo`** (`--mode strict`) | **Force global Turbo (极速).** Zero command/file watching across all chats; alerts only on `ask_question`, `ask_custom_permission`, `RequestFeedback` plan review, completion (`Stop`), and errors. |
+| **`--preset auto`** (`--mode smart`) | **Force global Auto (自动).** Always runs Empirical Bayes adaptive delay on commands/files/MCP. |
+| **`--preset review`** (`--mode aggressive`) | **Force global Request Review (请求审查).** Always alerts at `0s` on `BypassSandbox` + adaptive watch on other tools. |
 
-`install.py` also writes `preset.json` next to `notify_hook.py` so switching presets takes effect immediately even in already-open Antigravity chats (and `notify_hook.py` automatically honors `permissionPreset` / `permissionMode` if passed in hook stdin or `AGY_PERMISSION_PRESET`).
+`install.py` writes `preset.json` next to `notify_hook.py` so switching presets takes effect immediately across already-open Antigravity chats without restarting.
 
 | Event | Condition | Timing | Default Sound | Banner Preview |
 | :--- | :--- | :--- | :--- | :--- |
 | **Immediate decision** | `ask_question`, `ask_user_question`, `ask_custom_permission`, or `write_file` / `edit_file` with `ArtifactMetadata.RequestFeedback == true` | **0s (immediate)** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | Question text, permission grant, or plan summary |
-| **Permission approval box** *(Auto / Review presets only)* | `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` blocked past `--pending-delay` (default **`auto` adaptive heuristic**) | **Disabled in `turbo`**; Adaptive (`2.2s–11.5s`) in `auto` / `review` | Same decision sound | Command summary, target filename, or MCP tool name |
+| **Permission approval box** | `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` | **Per-chat HMM in `dynamic`** (silent in inferred Turbo chats; adaptive in Auto chats; accelerated in Review chats) | Same decision sound | Command summary, target filename, or MCP tool name |
 | **Task completed** | `Stop` with normal completion and `fullyIdle != false` | Immediate | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | Latest `PLANNER_RESPONSE` content from `transcriptPath` (falls back to `lastUserInput`) |
 | **Error / limit stop** | `Stop` with `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, or non-empty `error` | Immediate | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | Error message or latest reply preview |
-| **Silent (no alert)** | All commands & ordinary file edits in `turbo` preset; fast/learned auto-approved tools in `auto` preset; `USER_CANCELED`; `fullyIdle == false` | None | None | None |
+| **Silent (no alert)** | Commands & ordinary file edits in Turbo chats; fast/learned auto-approved tools in Auto chats; `USER_CANCELED`; `fullyIdle == false` | None | None | None |
 
 ### Why `smart` Mode Uses `PreToolUse` + `PostToolUse`
 
@@ -65,23 +66,18 @@ Available modes in [scripts/install.py](./scripts/install.py):
 
 ## Workflow
 
-### 1. Detect User Preset & Install
+### 1. Install or Switch Preset
 
-1. **First ask/confirm the user's Antigravity permission preset** (`极速 Turbo`, `自动 Auto`, or `请求审查 Request Review`). Recommend setting Antigravity's global default to **Turbo (`极速`)** and using `--preset turbo` for completely noise-free operation.
-2. Run [scripts/install.py](./scripts/install.py) with the matching `--preset`:
+Run [scripts/install.py](./scripts/install.py). Default `--preset dynamic` automatically adapts every conversation independently; use `--preset turbo`, `--preset auto`, or `--preset review` only if the user explicitly wants to pin one global strategy:
 
 ```bash
-# Default recommended: Turbo (极速) preset — zero command false alarms, 3.0x volume
-python3 ./scripts/install.py --preset turbo
+# Default recommended: per-conversation HMM auto-adaptation (Turbo/Auto/Review per chat)
+python3 ./scripts/install.py
 
-# Auto (自动) preset — Empirical Bayes adaptive approval watcher
-python3 ./scripts/install.py --preset auto
-
-# Request Review (请求审查) preset — immediate BypassSandbox alert + adaptive watcher
-python3 ./scripts/install.py --preset review
-
-# Optional fixed delay or custom volume (for auto/review presets)
-python3 ./scripts/install.py --preset auto --pending-delay 3.5 --volume 2.5
+# Or pin a single global preset if the user explicitly requests it:
+python3 ./scripts/install.py --preset turbo   # Force global Turbo (zero command noise)
+python3 ./scripts/install.py --preset auto    # Force global Auto (Empirical Bayes watcher)
+python3 ./scripts/install.py --preset review  # Force global Request Review
 
 # Preview without writing files
 python3 ./scripts/install.py --dry-run

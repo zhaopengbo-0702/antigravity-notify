@@ -203,14 +203,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--preset",
-        choices=("turbo", "auto", "review"),
+        choices=("dynamic", "turbo", "auto", "review"),
         default=None,
         help=(
-            "Match your Antigravity permission preset: "
-            "turbo (极速, default recommended — zero command false alarms, alerts only on "
-            "ask_question/plan review/custom permission/completion/errors); "
-            "auto (自动 — adaptive Empirical Bayes watcher for occasional approval prompts); "
-            "review (请求审查 — immediate BypassSandbox alert + adaptive watcher)."
+            "Permission preset strategy: "
+            "dynamic (default — per-conversation 3-state HMM auto-adapts every chat independently "
+            "to Turbo / Auto / Request Review); "
+            "turbo (force zero command noise globally); "
+            "auto (force adaptive Empirical Bayes watcher globally); "
+            "review (force immediate BypassSandbox alert + adaptive watcher globally)."
         ),
     )
     parser.add_argument(
@@ -219,7 +220,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Legacy alias for --preset (strict=turbo, smart=auto, aggressive=review). "
-            "If neither --preset nor --mode is passed, defaults to turbo (strict)."
+            "If neither --preset nor --mode is passed, defaults to dynamic."
         ),
     )
     parser.add_argument(
@@ -317,8 +318,8 @@ def main() -> int:
             print(f"Nothing to remove in {hooks_path}")
         return 0
 
-    # Resolve effective preset/mode (default: turbo / strict for zero-noise Turbo workflow)
-    preset_to_mode = {"turbo": "strict", "auto": "smart", "review": "aggressive"}
+    # Resolve effective preset/mode (default: dynamic per-conversation HMM auto-adaptation)
+    preset_to_mode = {"dynamic": "smart", "turbo": "strict", "auto": "smart", "review": "aggressive"}
     mode_to_preset = {"strict": "turbo", "smart": "auto", "aggressive": "review"}
     if args.preset is not None:
         effective_preset = args.preset
@@ -327,8 +328,8 @@ def main() -> int:
         effective_mode = args.mode
         effective_preset = mode_to_preset[args.mode]
     else:
-        effective_preset = "turbo"
-        effective_mode = "strict"
+        effective_preset = "dynamic"
+        effective_mode = "smart"
 
     strict = effective_mode == "strict"
     aggressive = effective_mode == "aggressive"

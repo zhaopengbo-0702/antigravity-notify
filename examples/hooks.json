@@ -11,11 +11,23 @@
   "need-decision-sound": {
     "PreToolUse": [
       {
-        "matcher": "ask_question|ask_user_question|ask_custom_permission|write_file|edit_file",
+        "matcher": "ask_question|ask_user_question|ask_custom_permission|run_command|write_file|edit_file|call_mcp_tool|mcp_.*",
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.local/share/antigravity-notify/notify_hook.py decision --pending-delay 0",
+            "command": "/usr/bin/python3 ~/.local/share/antigravity-notify/notify_hook.py decision",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.local/share/antigravity-notify/notify_hook.py post_tool",
             "timeout": 10
           }
         ]

@@ -5,6 +5,16 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-27
+
+### Added
+- **Per-conversation 3-state HMM automatic preset adaptation (`--preset dynamic`, now default)**:
+  - Maintains an independent Bayesian posterior over `{Turbo, Auto, Review}` per `conversationId` in `agy_notify_conv_modes.json` (LRU-capped at 100 conversations, 7-day TTL).
+  - Conversations running in **Turbo (`极速`)** automatically enter silent passive-tracking mode (`P(Turbo) >= 0.78`, zero watcher processes, zero false alarms) after 1–4 auto-completed commands while still detecting mid-chat switches back to Auto/Review via passive timestamp markers and HMM drift (`eta = 0.05`).
+  - Conversations hitting repeated approval prompts automatically escalate to **Review (`请求审查`)** (`P(Review) >= 0.55`: immediate `0s` alerts on `BypassSandbox` and `0.75x` faster adaptive watch) without affecting other Turbo conversations.
+  - Still honors exact `permissionPreset` / `permissionMode` fields in Hook `stdin` immediately if exposed by Antigravity, as well as explicit global overrides (`--preset turbo | auto | review`).
+- Added Section 5 (Per-Conversation 3-State HMM Filter equations) to `README.md` using GitHub-native `math` blocks and updated `SKILL.md`.
+
 ## [2.1.0] - 2026-12-27
 
 ### Added
