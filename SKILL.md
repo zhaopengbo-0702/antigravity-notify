@@ -16,15 +16,25 @@ metadata:
 
 Configure zero-dependency desktop notification sounds and native notification banners with real message previews for Antigravity's `PreToolUse`, `PostToolUse`, and `Stop` lifecycle hooks across macOS, Windows, and Linux.
 
-## Trigger Rules (Default `smart` Mode)
+## Permission-Preset-Aware Trigger Rules (Detect User Preset First!)
+
+**Before installing or tuning hooks, ALWAYS check which Antigravity permission preset the user uses** (and recommend switching Antigravity's global default to **Turbo / 极速** if they want zero command false alarms):
+
+| Antigravity Preset | `--preset` Flag | Legacy `--mode` | Behavior |
+| :--- | :--- | :--- | :--- |
+| **极速 (`Turbo`)** *(Recommended default)* | `--preset turbo` | `--mode strict` | **Zero command/file noise.** Commands run unrestricted in Turbo mode, so `run_command` / `MCP` / `PostToolUse` are not watched at all. Alerts ONLY on `ask_question`, `ask_custom_permission`, `RequestFeedback` plan review, task completion (`Stop`), and errors. |
+| **自动 (`Auto`)** | `--preset auto` | `--mode smart` | **Adaptive Empirical Bayes watcher.** Guaranteed prompts alert at `0s`; `run_command` / `write_file` / `edit_file` / MCP use `PreToolUse` + `PostToolUse` adaptive delay (`--pending-delay auto`) to catch occasional approval boxes while staying quiet on fast and learned commands. |
+| **请求审查 (`Request Review`)** | `--preset review` | `--mode aggressive` | **Immediate sandbox-bypass + adaptive watch.** `BypassSandbox` commands alert immediately (`0s`), while other watchable tools use the adaptive watcher. |
+
+`install.py` also writes `preset.json` next to `notify_hook.py` so switching presets takes effect immediately even in already-open Antigravity chats (and `notify_hook.py` automatically honors `permissionPreset` / `permissionMode` if passed in hook stdin or `AGY_PERMISSION_PRESET`).
 
 | Event | Condition | Timing | Default Sound | Banner Preview |
 | :--- | :--- | :--- | :--- | :--- |
 | **Immediate decision** | `ask_question`, `ask_user_question`, `ask_custom_permission`, or `write_file` / `edit_file` with `ArtifactMetadata.RequestFeedback == true` | **0s (immediate)** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | Question text, permission grant, or plan summary |
-| **Permission approval box** | `run_command` (sandboxed or `BypassSandbox`), `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` that has NOT finished (`PostToolUse`) or stopped (`Stop`) after `--pending-delay` (default **`auto` adaptive heuristic**) | **Adaptive (`2.0s–11.5s`)** | Same decision sound | Command summary, target filename, or MCP tool name |
+| **Permission approval box** *(Auto / Review presets only)* | `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, or `mcp_*` blocked past `--pending-delay` (default **`auto` adaptive heuristic**) | **Disabled in `turbo`**; Adaptive (`2.2s–11.5s`) in `auto` / `review` | Same decision sound | Command summary, target filename, or MCP tool name |
 | **Task completed** | `Stop` with normal completion and `fullyIdle != false` | Immediate | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | Latest `PLANNER_RESPONSE` content from `transcriptPath` (falls back to `lastUserInput`) |
 | **Error / limit stop** | `Stop` with `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, or non-empty `error` | Immediate | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | Error message or latest reply preview |
-| **Silent (no alert)** | Fast auto-approved commands/edits finishing before `--pending-delay`, `USER_CANCELED`, and `fullyIdle == false` (waiting on subagents/background tasks) | None | None | None |
+| **Silent (no alert)** | All commands & ordinary file edits in `turbo` preset; fast/learned auto-approved tools in `auto` preset; `USER_CANCELED`; `fullyIdle == false` | None | None | None |
 
 ### Why `smart` Mode Uses `PreToolUse` + `PostToolUse`
 
@@ -55,17 +65,23 @@ Available modes in [scripts/install.py](./scripts/install.py):
 
 ## Workflow
 
-### 1. Install or Update
+### 1. Detect User Preset & Install
+
+1. **First ask/confirm the user's Antigravity permission preset** (`极速 Turbo`, `自动 Auto`, or `请求审查 Request Review`). Recommend setting Antigravity's global default to **Turbo (`极速`)** and using `--preset turbo` for completely noise-free operation.
+2. Run [scripts/install.py](./scripts/install.py) with the matching `--preset`:
 
 ```bash
-# Recommended smart mode (adaptive heuristic delay + 3.0x volume)
-python3 ./scripts/install.py
+# Default recommended: Turbo (极速) preset — zero command false alarms, 3.0x volume
+python3 ./scripts/install.py --preset turbo
 
-# Or pin a fixed pending approval delay (e.g., 3.5 seconds) or custom volume
-python3 ./scripts/install.py --pending-delay 3.5 --volume 2.5
+# Auto (自动) preset — Empirical Bayes adaptive approval watcher
+python3 ./scripts/install.py --preset auto
 
-# Strict mode (never alert on run_command)
-python3 ./scripts/install.py --mode strict
+# Request Review (请求审查) preset — immediate BypassSandbox alert + adaptive watcher
+python3 ./scripts/install.py --preset review
+
+# Optional fixed delay or custom volume (for auto/review presets)
+python3 ./scripts/install.py --preset auto --pending-delay 3.5 --volume 2.5
 
 # Preview without writing files
 python3 ./scripts/install.py --dry-run

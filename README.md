@@ -1,18 +1,22 @@
-# antigravity-notify (v2)
+# antigravity-notify (v2.1)
 
-> **v2.0** — 自适应经验贝叶斯审批检测 · macOS / Windows / Linux 三端通用 · 点击通知直跳 Antigravity · 零第三方依赖
+> **v2.1** — 权限模式精准对齐（默认推荐 **极速 Turbo 零误报**，同步支持 **自动 Auto 经验贝叶斯自适应** / **请求审查 Review**）· macOS / Windows / Linux 三端通用 · 点击通知直跳 Antigravity · 零第三方依赖
 
 跨平台（**macOS / Windows / Linux**）提示音 + 带真实消息预览的桌面弹窗 Skill（适用于 Google Antigravity 生命周期 Hooks，零第三方依赖）。
 
-A cross-platform Agent Skill and zero-dependency Python hook kit that gives Google Antigravity native desktop notification sounds and banner previews on **macOS, Windows, and Linux**—using an adaptive Empirical Bayes heuristic to catch real approval dialogs while staying quiet on auto-approved commands.
+A cross-platform Agent Skill and zero-dependency Python hook kit for Google Antigravity on **macOS, Windows, and Linux**—matched to your Antigravity permission preset (**Turbo** zero-noise default, **Auto** adaptive Empirical Bayes heuristic, or **Request Review**).
 
 ---
 
 ## 核心亮点 / Key Highlights
 
-* **智能审批检测 + 自适应学习（`smart` 默认模式）**：Antigravity 目前暂未提供单独的 `PermissionRequest` 事件，本工具通过 `PreToolUse` + `PostToolUse` + `Stop` 联动与经验贝叶斯在线学习，精准区分“自动跑完的命令”和“卡在允许/拒绝框等你点的审批”。
-* **内置脱敏实测基线（开箱即准）**：预置基于真实运行分布的脱敏冷启动先验，后续自动按本机耗时平滑学习，支持**误报自愈**且**自动排除人工长等待防止样本污染**。
-* **真实正文预览**：完成通知自动从 `transcriptPath` 提取最新回复正文；审批通知直接显示具体问题、命令摘要或计划名称。
+* **按 Antigravity 权限模式精准匹配（`--preset turbo | auto | review`）**：
+  * **极速（`Turbo`，最高档默认推荐）**：Antigravity 本身无限制自动放行所有命令，因此 Hook 彻底关闭命令/文件监控，**100% 零命令误报**，只在「AI 选择题 / 审计划 / 自定义权限 / 任务完成 / 报错」时提醒；
+  * **自动（`Auto`）**：启用 `PreToolUse` + `PostToolUse` + `Stop` 经验贝叶斯自适应学习引擎，精准抓出偶发审批弹窗并自动过滤慢网络/脚本命令；
+  * **请求审查（`Request Review`）**：沙箱外敏感操作 0 秒立刻响 + 其余工具走自适应延迟检测；
+  * 附带 `preset.json` 热切换机制（无需重启已打开的旧窗口即可立即生效）与运行时 `permissionPreset` 自动检测。
+* **内置脱敏实测基线（开箱即准）**：为 `Auto` / `Review` 模式预置脱敏冷启动先验，后续按本机耗时平滑学习，支持**误报自愈**且**自动排除人工长等待防止样本污染**。
+* **真实正文预览**：完成通知自动从 `transcriptPath` 提取最新回复正文；审批/提问通知直接显示具体问题、命令摘要或计划名称。
 * **macOS 点击直跳 Antigravity**：自动编译不占 Dock 栏的 `AntigravityNotify.app`（自带 Antigravity 图标），点击右上角横幅直接激活 Antigravity，彻底告别误跳「脚本编辑器」。
 * **三端通用、零第三方依赖**：纯 Python 3 标准库实现，无损合并 `hooks.json` 并自动留备份。
 
@@ -32,17 +36,17 @@ A cross-platform Agent Skill and zero-dependency Python hook kit that gives Goog
 
 | 场景 / Scenario | 触发条件 / Trigger | 延迟 / Timing | 默认声音 / Default Sound | 弹窗预览 / Banner Preview |
 | :--- | :--- | :--- | :--- | :--- |
-| **AI 出选择题 / 审计划 / 特殊权限** | `ask_question` / `ask_user_question` / `ask_custom_permission` / `RequestFeedback: true` | **0 秒立刻响** | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | 问题内容 / 权限内容 / 计划摘要 |
-| **命令 / 文件 / MCP 权限审批框** | `run_command`（沙箱内或 `BypassSandbox`）、`write_file` / `edit_file`、`call_mcp_tool` / `mcp_*` 卡住未完成 | **自适应（`auto`）**<br>高危/沙箱外 2.2～2.5s；网络 CLI 5.5～6s；按本机越用越准 | 同上 | 具体命令摘要 / 目标文件名 / 工具名 |
+| **AI 出选择题 / 审计划 / 特殊权限** | `ask_question` / `ask_user_question` / `ask_custom_permission` / `RequestFeedback: true` | **0 秒立刻响**（全模式生效） | macOS `Ping` / Win `Notify System Generic` / Linux `dialog-information` | 问题内容 / 权限内容 / 计划摘要 |
+| **命令 / 文件 / MCP 权限审批框** | 仅 **`auto` / `review`** 档位启用：`run_command`、`write_file` / `edit_file`、`call_mcp_tool` / `mcp_*` 卡住未完成 | **`turbo` 档彻底关闭（零误报）**；`auto` 档自适应学习 | 同上 | 具体命令摘要 / 目标文件名 / 工具名 |
 | **整轮任务完成** | `Stop` 正常结束且 `fullyIdle != false` | **立刻响** | macOS `Glass` / Win `Notify Calendar` / Linux `complete` | 自动截取 `transcriptPath` 最新回复正文 |
 | **报错 / 超限中断** | `Stop` 为 `ERROR` / `MAX_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` 等 | **立刻响** | macOS `Basso` / Win `Critical Stop` / Linux `dialog-error` | 具体报错信息预览 |
-| **静音不打扰** | 正常自动完成的命令与文件读写、手动点停 (`USER_CANCELED`)、等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
+| **静音不打扰** | **`turbo` 档下的所有命令与普通文件读写**；`auto` 档正常跑完的命令；手动点停 (`USER_CANCELED`)；等待后台子任务 (`fullyIdle: false`) | **不响** | 无 | 无 |
 
-| 模式 / Mode | 行为 / Behavior | 适用人群 |
-| :--- | :--- | :--- |
-| **`smart`（默认推荐）** | 选择题/计划 0 秒响；命令/文件/MCP 启用**自适应启发式引擎**（`auto`），高危快响、常用慢命令越用越安静 | 既不想漏审批弹窗，又不想被慢网络/脚本命令误报 |
-| **`strict`** | 彻底不监听 `run_command`，仅选择题 / 计划审阅 / 自定义权限 / 完成 / 报错响 | 追求绝对零误报，不需要命令审批提醒 |
-| **`aggressive`** | 在 `smart` 基础上，遇到 `BypassSandbox: true` 沙箱外命令 0 秒立刻响 | 希望沙箱外命令第一时间响铃 |
+| Antigravity 权限档位 | 安装参数 (`--preset`) | 等价旧参数 (`--mode`) | 行为 / Behavior | 适用人群 |
+| :--- | :--- | :--- | :--- | :--- |
+| **极速（`Turbo`，最高档）** | **`--preset turbo`（默认推荐）** | `--mode strict` | 彻底不监听 `run_command` / MCP 与普通文件读写，**100% 零命令误报** | 在 Antigravity 开启「极速」模式、追求绝对清爽零乱响的用户 |
+| **自动（`Auto`）** | `--preset auto` | `--mode smart` | 启用**经验贝叶斯自适应延迟引擎**（`auto`），高危快响、常用慢命令越用越安静 | 使用「自动」模式、偶尔会遇到命令审批框的用户 |
+| **请求审查（`Request Review`）** | `--preset review` | `--mode aggressive` | 沙箱外 `BypassSandbox` 命令 0 秒立刻响 + 其余工具走自适应延迟检测 | 使用「请求审查」模式、需要频繁手动审批命令的用户 |
 
 ---
 
@@ -152,9 +156,13 @@ git clone https://github.com/zhaopengbo-0702/antigravity-notify.git `
 ### 方式二：一键命令行安装 Hook
 
 ```bash
-# macOS / Linux（默认 smart 自适应模式 + 3.0 倍音量）
+# macOS / Linux（默认 --preset turbo 极速零误报模式 + 3.0 倍音量）
 python3 scripts/install.py
 python3 ~/.local/share/antigravity-notify/notify_hook.py test
+
+# 如果你使用的是 Antigravity「自动」或「请求审查」模式，显式指定对应档位：
+python3 scripts/install.py --preset auto
+python3 scripts/install.py --preset review
 ```
 
 ```powershell
@@ -194,14 +202,17 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
    * 之前已打开的旧对话窗口可能缓存了旧 `hooks.json`，新开一个对话或重启一次 Antigravity 即可全窗口生效。
 6. **第 6 步 · 按习惯微调或卸载（可选）**
    ```bash
-   # 调大音量到 4.0 倍
+   # 调大音量到 4.0 倍（默认保持 turbo 极速零误报档位）
    python3 scripts/install.py --volume 4.0
 
-   # 改为固定 4 秒延迟（不用默认的 auto 自适应）
-   python3 scripts/install.py --pending-delay 4.0
+   # 切换为 Antigravity「自动」档位（启用经验贝叶斯自适应命令审批检测）
+   python3 scripts/install.py --preset auto
 
-   # 切换为绝对零误报 strict 模式（彻底不监听 run_command）
-   python3 scripts/install.py --mode strict
+   # 切换为 Antigravity「请求审查」档位（沙箱外命令 0 秒提醒）
+   python3 scripts/install.py --preset review
+
+   # 切回最高档「极速」零误报档位（立刻生效，含已开旧窗口）
+   python3 scripts/install.py --preset turbo
 
    # macOS 更换系统提示音（/System/Library/Sounds/ 下任选）
    python3 scripts/install.py --decision-sound /System/Library/Sounds/Hero.aiff
@@ -218,7 +229,8 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 
 | CLI 参数 / Flag | 环境变量 / Env Var | 默认值 / Default | 说明 / Description |
 | :--- | :--- | :--- | :--- |
-| `--mode` | — | `smart` | `smart` / `strict` / `aggressive` |
+| `--preset` | `AGY_PERMISSION_PRESET` | `turbo` | 对齐 Antigravity 权限档位：`turbo`（极速零误报）/ `auto`（自动自适应）/ `review`（请求审查） |
+| `--mode` | — | 兼容旧参数 | 等价映射：`strict`=`turbo`、`smart`=`auto`、`aggressive`=`review` |
 | `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `auto` | `auto`（自适应启发式），或填固定秒数如 `3.5`（`0` 关闭） |
 | `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |

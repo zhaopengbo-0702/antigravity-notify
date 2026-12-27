@@ -1112,6 +1112,45 @@ def build_pending_preview(name: str, args: dict) -> str:
     return f"操作审批：{label}" if label else "有操作正在等待你的确认"
 
 
+def detect_saved_preset() -> str:
+    """Read optional sibling preset.json written by install.py so preset switches apply immediately to open chats."""
+    try:
+        preset_file = Path(__file__).resolve().parent / "preset.json"
+        if preset_file.is_file():
+            data = json.loads(preset_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                val = str(data.get("preset") or "").strip().lower()
+                if val in {"turbo", "auto", "review"}:
+                    return val
+    except Exception:
+        pass
+    return ""
+
+
+def detect_runtime_preset(payload: dict) -> str:
+    """Detect Antigravity permission preset from hook payload, env, or sibling preset.json."""
+    candidates = [
+        payload.get("permissionPreset"),
+        payload.get("permissionMode"),
+        payload.get("executionMode"),
+        payload.get("approvalMode"),
+        os.environ.get("AGY_PERMISSION_PRESET"),
+        os.environ.get("ANTIGRAVITY_PERMISSION_PRESET"),
+        detect_saved_preset(),
+    ]
+    for raw in candidates:
+        if not raw:
+            continue
+        val = str(raw).strip().lower()
+        if any(k in val for k in ("turbo", "unrestricted", "dangerously", "bypass", "极速")):
+            return "turbo"
+        if any(k in val for k in ("review", "ask", "strict_review", "请求审查")):
+            return "review"
+        if any(k in val for k in ("auto", "supervised", "自动")):
+            return "auto"
+    return ""
+
+
 def handle_decision(cfg: Config, payload: dict) -> None:
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
@@ -1124,7 +1163,9 @@ def handle_decision(cfg: Config, payload: dict) -> None:
     if not isinstance(args, dict):
         args = {}
 
-    # 1. Immediate alerts for 100%-guaranteed user prompts
+    runtime_preset = detect_runtime_preset(payload)
+
+    # 1. Immediate alerts for 100%-guaranteed user prompts (apply in ALL presets, including Turbo)
     if name in {"ask_question", "ask_user_question"}:
         questions = args.get("questions")
         if isinstance(questions, list) and questions:
@@ -1157,14 +1198,19 @@ def handle_decision(cfg: Config, payload: dict) -> None:
             notify(cfg, "decision", message=custom_msg)
             return
 
-    if cfg.include_bypass_sandbox and name == "run_command" and args.get("BypassSandbox") is True:
+    # If runtime preset is Turbo (极速), commands and file writes run unrestricted without approval boxes.
+    if runtime_preset == "turbo":
+        log_event(cfg, f"decision ignore tool={name} reason=runtime_preset_turbo")
+        return
+
+    if (cfg.include_bypass_sandbox or runtime_preset == "review") and name == "run_command" and args.get("BypassSandbox") is True:
         summary = clean_preview(str(args.get("toolSummary") or args.get("CommandLine") or ""), 68)
         custom_msg = f"命令审批：{summary}" if summary else "有沙箱外命令申请权限，等你点允许或拒绝"
         log_event(cfg, "decision match run_command:BypassSandbox")
         notify(cfg, "decision", message=custom_msg)
         return
 
-    # 2. Adaptive heuristic pending-approval watch
+    # 2. Adaptive heuristic pending-approval watch (only active in Auto / Review modes)
     is_watchable = name in {"run_command", "write_file", "edit_file", "call_mcp_tool"} or name.startswith("mcp_")
     if is_watchable and (cfg.pending_delay is None or cfg.pending_delay > 0):
         delay, sig, reason, wait_cap = compute_adaptive_delay(cfg, name, args)

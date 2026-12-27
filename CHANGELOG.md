@@ -5,6 +5,14 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-27
+
+### Added
+- **Permission-preset alignment (`--preset turbo | auto | review`)**: Directly aligns notification strategy with Antigravity's three official permission presets (`极速 Turbo`, `自动 Auto`, `请求审查 Request Review`), making **`turbo` (zero command/file false alarms)** the recommended default.
+- **Instant cross-window hot reload (`preset.json`)**: `scripts/install.py` writes `preset.json` next to `notify_hook.py` so switching presets takes effect immediately across already-open Antigravity chats without waiting for a restart.
+- **Runtime preset detection**: `scripts/notify_hook.py` automatically honors `permissionPreset` / `permissionMode` fields if supplied by Antigravity hook payloads or `AGY_PERMISSION_PRESET`, dynamically suppressing command watches in Turbo chats.
+- Updated `SKILL.md` workflow so the agent always checks/confirms the user's Antigravity permission preset before installing and recommends **Turbo (`极速`)** for zero-noise operation.
+
 ## [2.0.0] - 2026-12-26
 
 ### Major Highlights (v2)

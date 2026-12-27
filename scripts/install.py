@@ -202,14 +202,24 @@ def parse_args() -> argparse.Namespace:
         description="Install or uninstall cross-platform antigravity-notify lifecycle hooks."
     )
     parser.add_argument(
-        "--mode",
-        choices=("smart", "strict", "aggressive"),
-        default="smart",
+        "--preset",
+        choices=("turbo", "auto", "review"),
+        default=None,
         help=(
-            "smart (default): immediate alert for questions/plans + delayed approval watch "
-            "(PreToolUse + PostToolUse) so fast auto-approved commands stay silent while blocked "
-            "permission prompts alert; strict: ignore run_command completely; aggressive: also "
-            "alert immediately on BypassSandbox run_command."
+            "Match your Antigravity permission preset: "
+            "turbo (极速, default recommended — zero command false alarms, alerts only on "
+            "ask_question/plan review/custom permission/completion/errors); "
+            "auto (自动 — adaptive Empirical Bayes watcher for occasional approval prompts); "
+            "review (请求审查 — immediate BypassSandbox alert + adaptive watcher)."
+        ),
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("strict", "smart", "aggressive"),
+        default=None,
+        help=(
+            "Legacy alias for --preset (strict=turbo, smart=auto, aggressive=review). "
+            "If neither --preset nor --mode is passed, defaults to turbo (strict)."
         ),
     )
     parser.add_argument(
@@ -307,8 +317,21 @@ def main() -> int:
             print(f"Nothing to remove in {hooks_path}")
         return 0
 
-    strict = args.mode == "strict"
-    aggressive = args.mode == "aggressive"
+    # Resolve effective preset/mode (default: turbo / strict for zero-noise Turbo workflow)
+    preset_to_mode = {"turbo": "strict", "auto": "smart", "review": "aggressive"}
+    mode_to_preset = {"strict": "turbo", "smart": "auto", "aggressive": "review"}
+    if args.preset is not None:
+        effective_preset = args.preset
+        effective_mode = preset_to_mode[args.preset]
+    elif args.mode is not None:
+        effective_mode = args.mode
+        effective_preset = mode_to_preset[args.mode]
+    else:
+        effective_preset = "turbo"
+        effective_mode = "strict"
+
+    strict = effective_mode == "strict"
+    aggressive = effective_mode == "aggressive"
     effective_delay = "0" if strict else args.pending_delay
 
     hooks["task-complete-sound"] = {
@@ -394,7 +417,7 @@ def main() -> int:
                 f"[dry-run] Would build macOS click-to-focus helper -> "
                 f"{script_path.parent / 'AntigravityNotify.app'} (target={args.target_bundle_id})"
             )
-        print(f"[dry-run] Would update {hooks_path} (mode={args.mode}):")
+        print(f"[dry-run] Would update {hooks_path} (preset={effective_preset}, mode={effective_mode}):")
         print(rendered)
         return 0
 
@@ -402,6 +425,10 @@ def main() -> int:
     shutil.copy2(source_script, script_path)
     if os.name != "nt":
         script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    (script_path.parent / "preset.json").write_text(
+        json.dumps({"preset": effective_preset, "mode": effective_mode}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     helper_app = None
     if sys.platform == "darwin" and not args.skip_mac_helper:
@@ -415,7 +442,7 @@ def main() -> int:
     print(f"Installed hook script -> {script_path}")
     if helper_app:
         print(f"Built macOS helper    -> {helper_app} (click activates {args.target_bundle_id})")
-    print(f"Updated hooks config  -> {hooks_path} (mode={args.mode})")
+    print(f"Updated hooks config  -> {hooks_path} (preset={effective_preset}, mode={effective_mode})")
     if backup:
         print(f"Backup saved          -> {backup}")
     print("\nTest audio + banner previews:")
