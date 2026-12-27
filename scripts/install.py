@@ -241,9 +241,14 @@ def parse_args() -> argparse.Namespace:
         default="1.5",
         help="Debounce window in seconds (default: 1.5).",
     )
-    parser.add_argument("--decision-sound", default=None, help="Custom path for decision sound.")
-    parser.add_argument("--stop-sound", default=None, help="Custom path for completion sound.")
-    parser.add_argument("--error-sound", default=None, help="Custom path for error sound.")
+    parser.add_argument("--decision-sound", default=None, help="Custom path for decision sound (or 'native'/'none' to mute).")
+    parser.add_argument("--stop-sound", default=None, help="Custom path for completion sound (or 'native'/'none' to let Antigravity native sound play).")
+    parser.add_argument("--error-sound", default=None, help="Custom path for error sound (or 'native'/'none' to mute).")
+    parser.add_argument(
+        "--native-stop-sound",
+        action="store_true",
+        help="Shorthand for --stop-sound native: keep reply-preview banner on completion while using Antigravity's built-in sound.",
+    )
     parser.add_argument(
         "--python",
         dest="python_exe",
@@ -334,6 +339,7 @@ def main() -> int:
     strict = effective_mode == "strict"
     aggressive = effective_mode == "aggressive"
     effective_delay = "0" if strict else args.pending_delay
+    effective_stop_sound = "native" if args.native_stop_sound else args.stop_sound
 
     hooks["task-complete-sound"] = {
         "Stop": [
@@ -348,7 +354,7 @@ def main() -> int:
                     pending_delay=effective_delay,
                     aggressive=False,
                     decision_sound=args.decision_sound,
-                    stop_sound=args.stop_sound,
+                    stop_sound=effective_stop_sound,
                     error_sound=args.error_sound,
                 ),
                 "timeout": 10,
@@ -426,8 +432,15 @@ def main() -> int:
     shutil.copy2(source_script, script_path)
     if os.name != "nt":
         script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    preset_payload: dict[str, str] = {"preset": effective_preset, "mode": effective_mode}
+    if args.decision_sound:
+        preset_payload["decisionSound"] = args.decision_sound
+    if effective_stop_sound:
+        preset_payload["stopSound"] = effective_stop_sound
+    if args.error_sound:
+        preset_payload["errorSound"] = args.error_sound
     (script_path.parent / "preset.json").write_text(
-        json.dumps({"preset": effective_preset, "mode": effective_mode}, indent=2) + "\n",
+        json.dumps(preset_payload, indent=2) + "\n",
         encoding="utf-8",
     )
 

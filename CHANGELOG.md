@@ -5,6 +5,12 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.2] - 2026-12-27
+
+### Added
+- **Native completion sound delegation (`--native-stop-sound` / `--stop-sound native`)**: Allows delegating the normal task-completion sound to Antigravity's built-in "Enable Agent Sound" setting (preventing double audio) while still displaying the reply-preview banner (click-to-focus Antigravity) and keeping custom sounds for decisions (`Ping`) and errors (`Basso`).
+- Extended sibling `preset.json` hot-reload support to include sound overrides (`stopSound`, `decisionSound`, `errorSound`) so already-open chats apply the change immediately.
+
 ## [2.2.1] - 2026-12-27
 
 ### Changed

@@ -237,6 +237,9 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
    # 切回最高档「极速」零误报档位（立刻生效，含已开旧窗口）
    python3 scripts/install.py --preset turbo
 
+   # 任务完成改用 Antigravity 自带原生提示音（保留右上角回复正文预览弹窗，不叠音）
+   python3 scripts/install.py --native-stop-sound
+
    # macOS 更换系统提示音（/System/Library/Sounds/ 下任选）
    python3 scripts/install.py --decision-sound /System/Library/Sounds/Hero.aiff
 
@@ -258,7 +261,8 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 | `--volume` | `AGY_NOTIFY_VOLUME` | `6.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |
-| `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径 |
+| `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径；填 `native`/`none` 则静音交由 Antigravity 原生提示音播放（保留弹窗预览） |
+| `--native-stop-sound` | — | 关闭 | `--stop-sound native` 快捷开关（与 Antigravity 自带「启用智能体提示音」配合防叠音） |
 | `--error-sound` | `AGY_NOTIFY_ERROR_SOUND` | 系统默认 | 自定义报错提示音路径 |
 | `--target-bundle-id` | — | `com.google.antigravity` | macOS 点击通知横幅时激活的目标应用 Bundle ID |
 | `--log-file` | `AGY_NOTIFY_LOG` | `/tmp` 或 `%TEMP%` 下 `agy_notify_hook.log` | 排查日志路径（自动限制 128 KB） |

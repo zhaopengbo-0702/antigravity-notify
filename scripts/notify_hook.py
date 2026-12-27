@@ -132,6 +132,8 @@ ERROR_REASONS = {
     "MAX_TOKEN_BUDGET_EXCEEDED",
 }
 
+SILENT_SOUND_TOKENS = {"none", "off", "silent", "native"}
+
 MULTI_SUBCOMMAND_BINS = {
     "git",
     "gh",
@@ -1009,6 +1011,9 @@ def show_banner(
 
 def play_sound(cfg: Config, kind: str, *, blocking: bool = False) -> bool:
     sound_path = cfg.sounds.get(kind, "")
+    if sound_path.strip().lower() in SILENT_SOUND_TOKENS:
+        log_event(cfg, f"sound_skip kind={kind} reason={sound_path.strip().lower()}")
+        return False
     try:
         if IS_MAC:
             if not sound_path or not os.path.exists(sound_path):
@@ -1285,18 +1290,24 @@ def build_pending_preview(name: str, args: dict) -> str:
     return f"操作审批：{label}" if label else "有操作正在等待你的确认"
 
 
-def detect_saved_preset() -> str:
-    """Read optional sibling preset.json written by install.py so preset switches apply immediately to open chats."""
+def load_saved_preset_config() -> dict:
+    """Read optional sibling preset.json written by install.py for instant cross-window hot reload."""
     try:
         preset_file = Path(__file__).resolve().parent / "preset.json"
         if preset_file.is_file():
             data = json.loads(preset_file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                val = str(data.get("preset") or "").strip().lower()
-                if val in {"dynamic", "turbo", "auto", "review"}:
-                    return val
+                return data
     except Exception:
         pass
+    return {}
+
+
+def detect_saved_preset() -> str:
+    """Read preset name from optional sibling preset.json."""
+    val = str(load_saved_preset_config().get("preset") or "").strip().lower()
+    if val in {"dynamic", "turbo", "auto", "review"}:
+        return val
     return ""
 
 
@@ -1560,15 +1571,19 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
         or (tmp_dir / "agy_notify_conv_modes.json")
     )
 
+    saved_cfg = load_saved_preset_config()
     sounds = {
         "decision": ns.decision_sound
         or os.environ.get("AGY_NOTIFY_DECISION_SOUND")
+        or str(saved_cfg.get("decisionSound") or "").strip()
         or resolve_default_sound("decision"),
         "stop": ns.stop_sound
         or os.environ.get("AGY_NOTIFY_STOP_SOUND")
+        or str(saved_cfg.get("stopSound") or "").strip()
         or resolve_default_sound("stop"),
         "error": ns.error_sound
         or os.environ.get("AGY_NOTIFY_ERROR_SOUND")
+        or str(saved_cfg.get("errorSound") or "").strip()
         or resolve_default_sound("error"),
     }
 
