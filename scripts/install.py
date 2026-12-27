@@ -247,7 +247,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--native-stop-sound",
         action="store_true",
-        help="Shorthand for --stop-sound native: keep reply-preview banner on completion while using Antigravity's built-in sound.",
+        help="Shorthand for --stop-sound native: always mute hook completion sound and rely on Antigravity's built-in sound.",
+    )
+    parser.add_argument(
+        "--smart-native-stop-sound",
+        action="store_true",
+        help=(
+            "Shorthand for --stop-sound smart-native: let Antigravity's native sound play when "
+            "Antigravity is in the background (unfocused), and play boosted Glass.aiff when in foreground."
+        ),
     )
     parser.add_argument(
         "--python",
@@ -339,7 +347,11 @@ def main() -> int:
     strict = effective_mode == "strict"
     aggressive = effective_mode == "aggressive"
     effective_delay = "0" if strict else args.pending_delay
-    effective_stop_sound = "native" if args.native_stop_sound else args.stop_sound
+    effective_stop_sound = args.stop_sound
+    if args.smart_native_stop_sound:
+        effective_stop_sound = "smart-native"
+    elif args.native_stop_sound:
+        effective_stop_sound = "native"
 
     hooks["task-complete-sound"] = {
         "Stop": [
@@ -432,7 +444,11 @@ def main() -> int:
     shutil.copy2(source_script, script_path)
     if os.name != "nt":
         script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    preset_payload: dict[str, str] = {"preset": effective_preset, "mode": effective_mode}
+    preset_payload: dict[str, str] = {
+        "preset": effective_preset,
+        "mode": effective_mode,
+        "targetBundleId": args.target_bundle_id,
+    }
     if args.decision_sound:
         preset_payload["decisionSound"] = args.decision_sound
     if effective_stop_sound:

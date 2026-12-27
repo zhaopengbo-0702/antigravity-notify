@@ -27,6 +27,7 @@ Adaptive Heuristic Pending-Approval Watch (default `--pending-delay auto`):
 from __future__ import annotations
 
 import argparse
+import array
 import base64
 import hashlib
 import json
@@ -39,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,6 +135,8 @@ ERROR_REASONS = {
 }
 
 SILENT_SOUND_TOKENS = {"none", "off", "silent", "native"}
+SMART_NATIVE_TOKENS = {"smart-native", "smart_native", "auto-native", "auto_native"}
+DEFAULT_MAC_TARGET_BUNDLE_ID = "com.google.antigravity"
 
 MULTI_SUBCOMMAND_BINS = {
     "git",
@@ -359,6 +363,8 @@ class Config:
     pending_dir: Path
     stats_file: Path
     conv_modes_file: Path
+    boost_cache_dir: Path
+    target_bundle_id: str
 
 
 def log_event(cfg: Config, message: str) -> None:
@@ -1009,26 +1015,192 @@ def show_banner(
         log_event(cfg, f"banner_error platform={sys.platform} exc={exc}")
 
 
+def is_antigravity_frontmost(cfg: Config) -> bool | None:
+    """Return True if Antigravity is the focused foreground app, False if background, None if unknown."""
+    try:
+        if IS_MAC:
+            front = subprocess.run(
+                ["/usr/bin/lsappinfo", "front"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            asn = front.stdout.strip()
+            if not asn:
+                return None
+            info = subprocess.run(
+                ["/usr/bin/lsappinfo", "info", "-only", "bundleid", asn],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            m = re.search(r'bundleID="([^"]+)"', info.stdout)
+            if not m:
+                return None
+            front_bid = m.group(1).strip().lower()
+            target_bid = (cfg.target_bundle_id or DEFAULT_MAC_TARGET_BUNDLE_ID).strip().lower()
+            return front_bid == target_bid or "antigravity" in front_bid
+
+        if IS_WIN:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            length = user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            return "antigravity" in buf.value.lower()
+
+        if IS_LINUX:
+            xdotool = shutil.which("xdotool")
+            if not xdotool:
+                return None
+            res = subprocess.run(
+                [xdotool, "getactivewindow", "getwindowclassname"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return "antigravity" in res.stdout.strip().lower()
+            return None
+    except Exception as exc:
+        log_event(cfg, f"frontmost_check_error exc={exc}")
+    return None
+
+
+def prepare_boosted_wav(cfg: Config, sound_path: str, volume: float) -> str:
+    """Create and cache a genuinely louder 16-bit PCM WAV using peak normalization + tanh soft limiter.
+
+    Why: macOS `afplay -v` clamps gain at 1.0 in CoreAudio, and Apple's built-in
+    `/System/Library/Sounds/*.aiff` assets peak at only -10 to -14 dBFS (-25 dBFS RMS).
+    Peak-normalizing to full scale + applying soft-limited drive (`volume > 1.0`) gives
+    +12 to +18 dB real perceived loudness without harsh clipping.
+    """
+    if volume <= 1.0 or not sound_path or not os.path.isfile(sound_path):
+        return sound_path
+
+    try:
+        src = Path(sound_path)
+        st = src.stat()
+        cache_key = short_hash(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}|{volume:.2f}|v1")
+        cfg.boost_cache_dir.mkdir(parents=True, exist_ok=True)
+        out_wav = cfg.boost_cache_dir / f"{src.stem}_{cache_key}.wav"
+        if out_wav.is_file() and out_wav.stat().st_size > 44:
+            return str(out_wav)
+
+        raw_wav = out_wav.with_name(f"{out_wav.stem}_{os.getpid()}_src.wav")
+        need_cleanup_raw = False
+        try:
+            if src.suffix.lower() == ".wav":
+                decode_src = src
+            elif IS_MAC and os.path.exists("/usr/bin/afconvert"):
+                conv = subprocess.run(
+                    ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16", str(src), str(raw_wav)],
+                    capture_output=True,
+                    timeout=5.0,
+                    check=False,
+                )
+                if conv.returncode != 0 or not raw_wav.is_file():
+                    return sound_path
+                decode_src = raw_wav
+                need_cleanup_raw = True
+            else:
+                return sound_path
+
+            with wave.open(str(decode_src), "rb") as wf:
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                fr = wf.getframerate()
+                nf = wf.getnframes()
+                frames = wf.readframes(nf)
+
+            if sw != 2 or not frames:
+                return sound_path
+
+            samples = array.array("h")
+            samples.frombytes(frames)
+            if sys.byteorder == "big":
+                samples.byteswap()
+
+            peak = max((abs(x) for x in samples), default=0)
+            if peak <= 0:
+                return sound_path
+
+            # Peak-normalize to full scale first, then apply gentle soft-limited drive.
+            # Maps user volume (e.g. 2.0..10.0) into smooth tanh drive (1.4..4.5).
+            norm_gain = 32767.0 / float(peak)
+            drive = min(4.5, 1.0 + (volume - 1.0) * 0.55)
+            ceiling = 0.96
+            scale = (norm_gain * drive) / (32767.0 * ceiling)
+            out_scale = 32767.0 * ceiling
+
+            boosted = array.array("h", (int(round(out_scale * math.tanh(x * scale))) for x in samples))
+            if sys.byteorder == "big":
+                boosted.byteswap()
+
+            tmp_out = out_wav.with_name(f"{out_wav.stem}_{os.getpid()}.tmp.wav")
+            with wave.open(str(tmp_out), "wb") as wf_out:
+                wf_out.setnchannels(nch)
+                wf_out.setsampwidth(2)
+                wf_out.setframerate(fr)
+                wf_out.writeframes(boosted.tobytes())
+            os.replace(tmp_out, out_wav)
+            log_event(cfg, f"audio_boost cached={out_wav.name} vol={volume:g} drive={drive:.2f}")
+            return str(out_wav)
+        finally:
+            if need_cleanup_raw:
+                try:
+                    raw_wav.unlink()
+                except OSError:
+                    pass
+    except Exception as exc:
+        log_event(cfg, f"audio_boost_error exc={exc}")
+        return sound_path
+
+
 def play_sound(cfg: Config, kind: str, *, blocking: bool = False) -> bool:
     sound_path = cfg.sounds.get(kind, "")
-    if sound_path.strip().lower() in SILENT_SOUND_TOKENS:
-        log_event(cfg, f"sound_skip kind={kind} reason={sound_path.strip().lower()}")
+    token = sound_path.strip().lower()
+    if token in SILENT_SOUND_TOKENS:
+        log_event(cfg, f"sound_skip kind={kind} reason={token}")
         return False
+
+    if token in SMART_NATIVE_TOKENS:
+        frontmost = is_antigravity_frontmost(cfg)
+        if frontmost is False:
+            log_event(cfg, f"sound_skip kind={kind} reason=smart_native_background")
+            return False
+        # Antigravity is focused in foreground (where its native sound stays quiet) -> play boosted default sound
+        sound_path = resolve_default_sound(kind)
+        log_event(cfg, f"sound_fallback kind={kind} reason=smart_native_foreground frontmost={frontmost}")
+
     try:
         if IS_MAC:
             if not sound_path or not os.path.exists(sound_path):
                 log_event(cfg, f"sound_skip platform=darwin kind={kind} path={sound_path}")
                 return False
-            vol_str = f"{cfg.volume:g}"
-            cmd = ["/usr/bin/afplay", "-v", vol_str, sound_path]
+            effective_path = prepare_boosted_wav(cfg, sound_path, cfg.volume)
+            af_vol = f"{min(1.0, cfg.volume):g}"
+            cmd = ["/usr/bin/afplay", "-v", af_vol, effective_path]
             run_process(cmd, blocking=blocking)
-            log_event(cfg, f"play platform=darwin kind={kind} vol={vol_str} sound={os.path.basename(sound_path)}")
+            log_event(
+                cfg,
+                f"play platform=darwin kind={kind} vol={cfg.volume:g} sound={os.path.basename(effective_path)}",
+            )
             return True
 
         if IS_WIN:
             beep_map = {"decision": "48", "stop": "0", "error": "16"}
             flag = beep_map.get(kind, "0")
             valid_path = sound_path if (sound_path and os.path.isfile(sound_path)) else ""
+            if valid_path:
+                valid_path = prepare_boosted_wav(cfg, valid_path, cfg.volume)
             if blocking:
                 import winsound  # type: ignore
 
@@ -1535,6 +1707,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     parser.add_argument("--pending-dir", default=None)
     parser.add_argument("--stats-file", default=None)
     parser.add_argument("--conv-modes-file", default=None)
+    parser.add_argument("--target-bundle-id", default=None)
     # Internal watch flags
     parser.add_argument("--marker", default="")
     parser.add_argument("--token", default="")
@@ -1570,8 +1743,17 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
         or os.environ.get("AGY_NOTIFY_CONV_MODES")
         or (tmp_dir / "agy_notify_conv_modes.json")
     )
+    boost_cache_dir = Path(
+        os.environ.get("AGY_NOTIFY_BOOST_DIR") or (tmp_dir / "agy_notify_boosted")
+    )
 
     saved_cfg = load_saved_preset_config()
+    target_bundle_id = (
+        ns.target_bundle_id
+        or os.environ.get("AGY_NOTIFY_TARGET_BUNDLE_ID")
+        or str(saved_cfg.get("targetBundleId") or "").strip()
+        or DEFAULT_MAC_TARGET_BUNDLE_ID
+    )
     sounds = {
         "decision": ns.decision_sound
         or os.environ.get("AGY_NOTIFY_DECISION_SOUND")
@@ -1599,6 +1781,8 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
         pending_dir=pending_dir,
         stats_file=stats_path,
         conv_modes_file=conv_modes_path,
+        boost_cache_dir=boost_cache_dir,
+        target_bundle_id=target_bundle_id,
     )
     return ns, cfg
 

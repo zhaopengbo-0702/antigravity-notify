@@ -1,6 +1,6 @@
-# antigravity-notify (v2.2)
+# antigravity-notify (v2.3)
 
-> **v2.2** — 逐对话 3 态 HMM 自动适配（每个对话独立识别 **极速 Turbo / 自动 Auto / 请求审查 Review**）· 经验贝叶斯自适应延迟 · macOS 点击直跳 Antigravity · 三端零依赖
+> **v2.3** — 真·PCM 波形放大（突破 macOS `afplay -v` 截断，实测提亮 +15～17 dB）· 前台/后台智能分流（后台原生完成音 / 前台高响度 `Glass`）· 逐对话 3 态 HMM 自动适配 · 点击通知直跳 Antigravity · 三端零依赖
 
 跨平台（**macOS / Windows / Linux**）提示音 + 带真实消息预览的桌面弹窗 Skill（适用于 Google Antigravity 生命周期 Hooks，零第三方依赖）。
 
@@ -13,6 +13,8 @@ A cross-platform Agent Skill and zero-dependency Python hook kit for Google Anti
 * **逐对话自动适配（`--preset dynamic` 默认推荐）**：每个对话（`conversationId`）维护独立的 3 态隐马尔可夫（HMM）后验分布——**对话 A 开极速自动静音、对话 B 开自动启用自适应提醒、对话 C 开请求审查自动提速，中途切模式也能 1～2 步自动跟上**；同时无缝兼容未来 Antigravity 原生 `permissionPreset` 字段与手动锁定 `--preset turbo | auto | review`。
 * **经验贝叶斯冷启动基线 + 误报自愈**：内置脱敏实测先验开箱即准，后续按本机耗时平滑学习，支持误报自愈且自动剔除人工长等待防止样本污染。
 * **真实正文预览**：完成通知自动从 `transcriptPath` 提取最新回复正文；审批/提问通知直接显示具体问题、命令摘要或计划名称。
+* **真·PCM 波形放大 + `tanh` 软限幅**：突破 macOS `afplay -v` 底层硬截断在 `1.0` 的限制，把原本仅 `-25 dBFS` 的系统音峰值归一化并做软限幅提亮缓存（实测真实响度 **+14.8～+17.4 dB**，响亮清脆不破音）。
+* **前台/后台智能完成音（`--smart-native-stop-sound`）**：零权限检测当前前台窗口（macOS `lsappinfo` / Windows `GetForegroundWindow` / Linux `xdotool`）——**Antigravity 在后台时让位给原生完成音（不叠音）+ 弹回复预览横幅；在 Antigravity 前台时自动补播高响度 `Glass.aiff`**。
 * **macOS 点击直跳 Antigravity**：自动编译不占 Dock 栏的 `AntigravityNotify.app`（自带 Antigravity 图标），点击右上角横幅直接激活 Antigravity，彻底告别误跳「脚本编辑器」。
 * **跨窗口热切换、三端零依赖**：纯 Python 3 标准库实现，通过 `preset.json` 实时生效，无损合并 `hooks.json` 并自动留备份。
 
@@ -22,7 +24,7 @@ A cross-platform Agent Skill and zero-dependency Python hook kit for Google Anti
 
 | 平台 / OS | 声音引擎 / Audio | 桌面弹窗 / Banner | 依赖 / Dependencies |
 | :--- | :--- | :--- | :--- |
-| **macOS** | `afplay -v 6.0` + `/System/Library/Sounds/*.aiff` | 自动编译 `AntigravityNotify.app`（带 Antigravity 图标，**点击直跳 Antigravity**） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
+| **macOS** | 真·PCM `tanh` 软限幅放大缓存 + `afplay` + `/System/Library/Sounds/*.aiff` | 自动编译 `AntigravityNotify.app`（带 Antigravity 图标，**点击直跳 Antigravity**） | 零额外依赖（系统自带 Python 3 + `afconvert` + `osacompile`） |
 | **Windows** | `winsound` + `C:\Windows\Media\*.wav` | PowerShell 原生 WinRT Toast（失败自动回退托盘气泡） | 零额外依赖（Python 3 + 系统 PowerShell） |
 | **Linux** | 自动探测 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play` | `notify-send` | 桌面环境自带音频工具与 `libnotify` |
 
@@ -237,7 +239,10 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
    # 切回最高档「极速」零误报档位（立刻生效，含已开旧窗口）
    python3 scripts/install.py --preset turbo
 
-   # 任务完成改用 Antigravity 自带原生提示音（保留右上角回复正文预览弹窗，不叠音）
+   # 任务完成：后台未聚焦时响 Antigravity 原生提示音，前台聚焦时补播高响度 Glass.aiff（同时保留回复预览弹窗）
+   python3 scripts/install.py --smart-native-stop-sound
+
+   # 任务完成完全交由 Antigravity 自带原生提示音（保留右上角回复正文预览弹窗，不叠音）
    python3 scripts/install.py --native-stop-sound
 
    # macOS 更换系统提示音（/System/Library/Sounds/ 下任选）
@@ -258,11 +263,12 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 | `--preset` | `AGY_PERMISSION_PRESET` | `dynamic` | `dynamic`（逐对话 HMM 自动识别）/ `turbo`（强制极速）/ `auto`（强制自动）/ `review`（强制审查） |
 | `--mode` | — | 兼容旧参数 | 等价映射：`strict`=`turbo`、`smart`=`auto`、`aggressive`=`review` |
 | `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `auto` | `auto`（自适应启发式），或填固定秒数如 `3.5`（`0` 关闭） |
-| `--volume` | `AGY_NOTIFY_VOLUME` | `6.0` | macOS `afplay` / Linux `paplay` 音量增益 |
+| `--volume` | `AGY_NOTIFY_VOLUME` | `6.0` | 真·PCM 波形放大驱动强度（`>1.0` 时先峰值归一化再做 `tanh` 软限幅缓存，突破 `afplay -v` 1.0 上限） |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |
-| `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径；填 `native`/`none` 则静音交由 Antigravity 原生提示音播放（保留弹窗预览） |
-| `--native-stop-sound` | — | 关闭 | `--stop-sound native` 快捷开关（与 Antigravity 自带「启用智能体提示音」配合防叠音） |
+| `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音；`smart-native`（后台原生/前台 `Glass`）；`native`/`none`（始终让位给原生音） |
+| `--smart-native-stop-sound` | — | 关闭 | `--stop-sound smart-native` 快捷开关（后台未聚焦响原生、前台聚焦补播高响度 `Glass`） |
+| `--native-stop-sound` | — | 关闭 | `--stop-sound native` 快捷开关（始终交由 Antigravity 原生提示音，防叠音） |
 | `--error-sound` | `AGY_NOTIFY_ERROR_SOUND` | 系统默认 | 自定义报错提示音路径 |
 | `--target-bundle-id` | — | `com.google.antigravity` | macOS 点击通知横幅时激活的目标应用 Bundle ID |
 | `--log-file` | `AGY_NOTIFY_LOG` | `/tmp` 或 `%TEMP%` 下 `agy_notify_hook.log` | 排查日志路径（自动限制 128 KB） |

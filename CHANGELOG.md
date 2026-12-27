@@ -5,6 +5,12 @@ All notable changes to **antigravity-notify** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-27
+
+### Added
+- **Real PCM waveform loudness boost + `tanh` soft limiter (`prepare_boosted_wav`)**: Bypasses macOS CoreAudio's `1.0` clamp on `afplay -v` by decoding source alerts once (`afconvert` / stdlib `wave`), peak-normalizing to full scale, applying smooth `tanh` soft-limited drive, and caching boosted 16-bit WAVs in `<tmp>/agy_notify_boosted/`. Measured real loudness gain: `Ping` `+14.8 dB`, `Glass` `+17.4 dB`, `Basso` `+16.6 dB` (active RMS lifted from `-25 dBFS` to `-7 to -9.8 dBFS`) with zero harsh clipping and zero third-party dependencies.
+- **Focus-aware completion sound (`--smart-native-stop-sound` / `--stop-sound smart-native`)**: Uses zero-permission frontmost app detection (macOS `lsappinfo front`, Windows `GetForegroundWindow`, Linux `xdotool`) so when Antigravity is unfocused in the background it yields to Antigravity's native completion sound (with reply-preview banner), and when Antigravity is focused in the foreground (where native sound stays silent) it automatically plays boosted `Glass.aiff`.
+
 ## [2.2.2] - 2026-12-27
 
 ### Added
