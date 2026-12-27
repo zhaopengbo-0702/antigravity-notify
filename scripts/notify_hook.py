@@ -1532,9 +1532,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, Config]:
     ns = parser.parse_args(argv)
 
     try:
-        default_vol = float(os.environ.get("AGY_NOTIFY_VOLUME", "3.0"))
+        default_vol = float(os.environ.get("AGY_NOTIFY_VOLUME", "6.0"))
     except ValueError:
-        default_vol = 3.0
+        default_vol = 6.0
     try:
         default_debounce = float(os.environ.get("AGY_NOTIFY_DEBOUNCE", "1.5"))
     except ValueError:

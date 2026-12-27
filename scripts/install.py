@@ -158,7 +158,7 @@ def build_command(
     parts = [python_exe, str(script_path), hook_mode]
     if hook_mode == "post_tool":
         return format_command(parts)
-    if volume != "3.0":
+    if volume != "6.0":
         parts.extend(["--volume", volume])
     if debounce != "1.5":
         parts.extend(["--debounce", debounce])
@@ -233,8 +233,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--volume",
-        default="3.0",
-        help="Volume multiplier for macOS afplay / Linux Pulse/PipeWire (default: 3.0).",
+        default="6.0",
+        help="Volume multiplier for macOS afplay / Linux Pulse/PipeWire (default: 6.0).",
     )
     parser.add_argument(
         "--debounce",

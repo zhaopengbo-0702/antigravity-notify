@@ -22,7 +22,7 @@ A cross-platform Agent Skill and zero-dependency Python hook kit for Google Anti
 
 | 平台 / OS | 声音引擎 / Audio | 桌面弹窗 / Banner | 依赖 / Dependencies |
 | :--- | :--- | :--- | :--- |
-| **macOS** | `afplay -v 3.0` + `/System/Library/Sounds/*.aiff` | 自动编译 `AntigravityNotify.app`（带 Antigravity 图标，**点击直跳 Antigravity**） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
+| **macOS** | `afplay -v 6.0` + `/System/Library/Sounds/*.aiff` | 自动编译 `AntigravityNotify.app`（带 Antigravity 图标，**点击直跳 Antigravity**） | 零额外依赖（系统自带 Python 3 + `osacompile`） |
 | **Windows** | `winsound` + `C:\Windows\Media\*.wav` | PowerShell 原生 WinRT Toast（失败自动回退托盘气泡） | 零额外依赖（Python 3 + 系统 PowerShell） |
 | **Linux** | 自动探测 `paplay` / `pw-play` / `aplay` / `ffplay` / `canberra-gtk-play` | `notify-send` | 桌面环境自带音频工具与 `libnotify` |
 
@@ -178,7 +178,7 @@ git clone https://github.com/zhaopengbo-0702/antigravity-notify.git `
 ### 方式二：一键命令行安装 Hook
 
 ```bash
-# macOS / Linux（默认 --preset dynamic 逐对话 HMM 自动适配 + 3.0 倍音量）
+# macOS / Linux（默认 --preset dynamic 逐对话 HMM 自动适配 + 6.0 倍音量）
 python3 scripts/install.py
 python3 ~/.local/share/antigravity-notify/notify_hook.py test
 
@@ -225,8 +225,8 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
    * 之前已打开的旧对话窗口可能缓存了旧 `hooks.json`，新开一个对话或重启一次 Antigravity 即可全窗口生效。
 6. **第 6 步 · 按习惯微调或卸载（可选）**
    ```bash
-   # 调大音量到 4.0 倍（默认保持 turbo 极速零误报档位）
-   python3 scripts/install.py --volume 4.0
+   # 调整音量（默认 6.0 倍，想更大或更小可自定义）
+   python3 scripts/install.py --volume 8.0
 
    # 切换为 Antigravity「自动」档位（启用经验贝叶斯自适应命令审批检测）
    python3 scripts/install.py --preset auto
@@ -255,7 +255,7 @@ py -3 "$env:LOCALAPPDATA\antigravity-notify\notify_hook.py" test
 | `--preset` | `AGY_PERMISSION_PRESET` | `dynamic` | `dynamic`（逐对话 HMM 自动识别）/ `turbo`（强制极速）/ `auto`（强制自动）/ `review`（强制审查） |
 | `--mode` | — | 兼容旧参数 | 等价映射：`strict`=`turbo`、`smart`=`auto`、`aggressive`=`review` |
 | `--pending-delay` | `AGY_NOTIFY_PENDING_DELAY` | `auto` | `auto`（自适应启发式），或填固定秒数如 `3.5`（`0` 关闭） |
-| `--volume` | `AGY_NOTIFY_VOLUME` | `3.0` | macOS `afplay` / Linux `paplay` 音量增益 |
+| `--volume` | `AGY_NOTIFY_VOLUME` | `6.0` | macOS `afplay` / Linux `paplay` 音量增益 |
 | `--debounce` | `AGY_NOTIFY_DEBOUNCE` | `1.5` | 同类通知防抖秒数 |
 | `--decision-sound` | `AGY_NOTIFY_DECISION_SOUND` | 系统默认 | 自定义决策/审批提示音路径 |
 | `--stop-sound` | `AGY_NOTIFY_STOP_SOUND` | 系统默认 | 自定义完成提示音路径 |
